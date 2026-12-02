@@ -18,6 +18,7 @@ import ReactFlow, {
   type Node,
   type Edge,
   type NodeProps,
+  type ReactFlowInstance,
 } from "reactflow";
 
 import ELK from "elkjs/lib/elk.bundled.js";
@@ -54,7 +55,7 @@ type CustomNodeData = {
 
 const elk = new ELK();
 
-const NODE_WIDTH = 250;
+const NODE_WIDTH = 224;
 const NODE_HEIGHT = 112;
 
 /* --------------------------------
@@ -79,13 +80,13 @@ const DependencyNode = memo(
       : vulnerable
         ? "#fb5252"
         : direct
-          ? "#60a5fa"
-          : "#475569";
+          ? "#a78bfa"
+          : "#64748b";
 
     const glow = isRoot
-      ? "0 0 22px rgba(34,211,238,0.22)"
+      ? "0 0 45px rgba(34,211,238,0.38), inset 0 0 20px rgba(34,211,238,0.08)"
       : vulnerable
-        ? "0 0 24px rgba(239,68,68,0.28)"
+        ? "0 0 32px rgba(244,63,94,0.32)"
         : selected
           ? "0 0 20px rgba(96,165,250,0.25)"
           : "0 5px 20px rgba(0,0,0,0.25)";
@@ -98,17 +99,18 @@ const DependencyNode = memo(
           minHeight: NODE_HEIGHT,
           opacity: dimmed ? 0.18 : 1,
           transform: selected ? "scale(1.04)" : "scale(1)",
-          borderRadius: 16,
+          borderRadius: isRoot ? 28 : 16,
           background: isRoot
             ? "linear-gradient(135deg,#103c50,#10283d)"
             : vulnerable
               ? "linear-gradient(135deg,#541d2a,#271b2a)"
               : direct
-                ? "linear-gradient(135deg,#172e50,#15253d)"
-                : "linear-gradient(135deg,#1b293d,#111d30)",
+                ? "linear-gradient(135deg,#30234f,#131c35)"
+                : "linear-gradient(135deg,#202e42,#101827)",
           border: `1px solid ${borderColor}`,
+          borderTop: `3px solid ${borderColor}`,
           boxShadow: glow,
-          padding: 14,
+          padding: 12,
         }}
       >
         <Handle
@@ -210,34 +212,25 @@ const DependencyGraph: React.FC = () => {
 
   const graph = result?.graph;
 
-  const findings = useMemo(
-    () => Object.values(result?.vulnerabilities ?? {}).flat(),
-    [result]
-  );
-
-  const vulnerablePackages = useMemo(() => {
-    const map = new Map<string, number>();
-
-    findings.forEach((finding) => {
-      const name = finding.package_name?.toLowerCase();
-
-      if (name) {
-        map.set(name, (map.get(name) ?? 0) + 1);
+  const [mode, setMode] = useState("all");
+  const [layoutMode, setLayoutMode] = useState("orbit");
+  const [flow, setFlow] = useState<ReactFlowInstance | null>(null);
+  const [layoutError, setLayoutError] = useState(false);
+  const vulnerablePackages = useMemo(() => new Map(Object.entries(result?.vulnerabilities ?? {}).filter(([,v]) => v.length).map(([id,v]) => [id,v.length])), [result]);
+  const selectedFindings = selectedNode ? result?.vulnerabilities[selectedNode.id] ?? [] : [];
+  const pathMap = useMemo(() => {
+    const ids = new Set<string>(); const links = new Set<string>();
+    for (const [id, findings] of Object.entries(result?.vulnerabilities ?? {})) {
+      if (!findings.length) continue;
+      if (selectedNode && vulnerablePackages.has(selectedNode.id) && selectedNode.id !== id) continue;
+      ids.add(id);
+      for (const v of findings) for (const path of v.dependency_paths ?? []) {
+        path.forEach((node,i) => { ids.add(node); if(i) links.add(JSON.stringify([path[i-1],node])); });
       }
-    });
-
-    return map;
-  }, [findings]);
-
-  const selectedFindings = useMemo(() => {
-    if (!selectedNode) return [];
-
-    return findings.filter(
-      (finding) =>
-        finding.package_name?.toLowerCase() ===
-        selectedNode.name?.toLowerCase()
-    );
-  }, [findings, selectedNode]);
+    }
+    return {ids,links};
+  }, [result,selectedNode,vulnerablePackages]);
+  useEffect(() => { setSelectedNode(null); setSearch(""); }, [graph]);
 
   /* --------------------------------
      ELK AUTOMATIC LAYOUT
@@ -254,6 +247,8 @@ const DependencyGraph: React.FC = () => {
       }
 
       setLoading(true);
+      setLayoutError(false);
+      setNodes([]); setEdges([]);
 
       try {
         const layoutInput = {
@@ -280,12 +275,12 @@ const DependencyGraph: React.FC = () => {
           })),
         };
 
-        const layout = await elk.layout(layoutInput);
+        const layout = layoutMode === "tree" ? await elk.layout(layoutInput) : null;
 
         if (cancelled) return;
 
         const positions = new Map(
-          (layout.children ?? []).map((node) => [
+          (layout?.children ?? []).map((node) => [
             node.id,
             {
               x: node.x ?? 0,
@@ -294,6 +289,20 @@ const DependencyGraph: React.FC = () => {
           ])
         );
 
+        if (layoutMode === "orbit") {
+          const rings = new Map<number, GraphNode[]>();
+          for (const node of graph.nodes) {
+            if (node.id === "<root>") { positions.set(node.id, {x:-NODE_WIDTH/2,y:-NODE_HEIGHT/2}); continue; }
+            const depth = Math.max(1, Number.isFinite(node.depth) ? node.depth! : 1);
+            const ring = rings.get(depth) ?? []; ring.push(node); rings.set(depth, ring);
+          }
+          let radius = 0;
+          for (const [, ring] of [...rings].sort((a,b)=>a[0]-b[0])) {
+            ring.sort((a,b)=>(a.lockfile_path ?? "").localeCompare(b.lockfile_path ?? "") || Number(vulnerablePackages.has(b.id))-Number(vulnerablePackages.has(a.id)) || a.id.localeCompare(b.id));
+            radius = Math.max(radius+330, ring.length*290/(2*Math.PI));
+            ring.forEach((node,i)=>{const angle = 2*Math.PI*i/ring.length-Math.PI/2; positions.set(node.id,{x:radius*Math.cos(angle)-NODE_WIDTH/2,y:radius*Math.sin(angle)-NODE_HEIGHT/2});});
+          }
+        }
         const flowNodes: Node<CustomNodeData>[] = graph.nodes.map(
           (node) => {
             const isRoot = node.id === "<root>";
@@ -301,7 +310,7 @@ const DependencyGraph: React.FC = () => {
             const name = node.name ?? node.id;
 
             const findingCount =
-              vulnerablePackages.get(name.toLowerCase()) ?? 0;
+              vulnerablePackages.get(node.id) ?? 0;
 
             const vulnerable = findingCount > 0;
 
@@ -314,7 +323,7 @@ const DependencyGraph: React.FC = () => {
                 title: isRoot ? "PROJECT ROOT" : name,
                 version: isRoot
                   ? "Dependency ecosystem"
-                  : `Version ${node.version ?? "Unknown"}`,
+                  : `${node.version ?? "Unknown"}${node.lockfile_path ? ` · ${node.lockfile_path.replace(/\/?package-lock\.json$/, "") || "root"}` : ""}`,
                 kind: isRoot
                   ? "Application"
                   : node.direct
@@ -331,29 +340,13 @@ const DependencyGraph: React.FC = () => {
         );
 
         const flowEdges: Edge[] = graph.edges.map((edge, index) => {
-          const source = graph.nodes.find(
-            (node) => node.id === edge.source
-          );
-
-          const target = graph.nodes.find(
-            (node) => node.id === edge.target
-          );
-
-          const sourceVulnerable = vulnerablePackages.has(
-            (source?.name ?? "").toLowerCase()
-          );
-
-          const targetVulnerable = vulnerablePackages.has(
-            (target?.name ?? "").toLowerCase()
-          );
-
-          const highlighted = sourceVulnerable || targetVulnerable;
+          const highlighted = false;
 
           return {
             id: `edge-${index}`,
             source: edge.source,
             target: edge.target,
-            type: "smoothstep",
+            type: layoutMode === "orbit" ? "straight" : "smoothstep",
             animated: highlighted,
             style: {
               stroke: highlighted ? "#fb5252" : "#526985",
@@ -375,6 +368,7 @@ const DependencyGraph: React.FC = () => {
         }
       } catch (error) {
         console.error("Graph layout error:", error);
+        if (!cancelled) setLayoutError(true);
       } finally {
         if (!cancelled) setLoading(false);
       }
@@ -385,7 +379,7 @@ const DependencyGraph: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, [graph, vulnerablePackages]);
+  }, [graph, vulnerablePackages, layoutMode]);
 
   /* --------------------------------
      SEARCH HIGHLIGHT
@@ -393,23 +387,24 @@ const DependencyGraph: React.FC = () => {
 
   const displayedNodes = useMemo(() => {
     const query = search.trim().toLowerCase();
-
-    return nodes.map((node) => {
-      const matches =
-        !query ||
-        node.data.title.toLowerCase().includes(query) ||
-        node.id.toLowerCase().includes(query);
-
-      return {
-        ...node,
-        data: {
-          ...node.data,
-          dimmed: !matches,
-        },
-      };
+    return nodes.map(node => ({...node,
+      hidden: mode === "vulnerable" && !node.data.vulnerable && !node.data.isRoot || mode === "paths" && !pathMap.ids.has(node.id) && node.id !== "<root>" || mode === "direct" && !node.data.direct && !node.data.isRoot,
+      data:{...node.data, dimmed: !!query && !(`${node.data.title} ${node.id}`.toLowerCase().includes(query))}
+    }));
+  }, [nodes,search,mode,pathMap]);
+  const displayedEdges = useMemo(() => {
+    const visible = new Set(displayedNodes.filter(n => !n.hidden).map(n => n.id));
+    return edges.map(edge => {
+      const active = pathMap.links.has(JSON.stringify([edge.source,edge.target]));
+      return {...edge, hidden: !visible.has(edge.source) || !visible.has(edge.target) || (mode === "paths" && !active), animated: active && pathMap.links.size < 150, style:{stroke:active ? "#fb7185" : "#64748b", strokeWidth:active ? 2.5 : 1, opacity:active ? 1 : .4}, markerEnd:{type:MarkerType.ArrowClosed,color:active ? "#fb7185" : "#64748b"}};
     });
-  }, [nodes, search]);
+  }, [edges,displayedNodes,pathMap,mode]);
 
+  useEffect(() => {
+    if (!flow || !nodes.length) return;
+    const timer = window.setTimeout(()=>flow.fitView({padding:0.24,duration:450,maxZoom:0.95}),100);
+    return ()=>window.clearTimeout(timer);
+  }, [flow,nodes,mode]);
   if (!result) {
     return (
       <EmptyState
@@ -450,11 +445,11 @@ const DependencyGraph: React.FC = () => {
 
             <div>
               <h1 className="text-3xl font-bold tracking-tight text-white">
-                Dependency Network
+                Dependency Atlas
               </h1>
 
               <p className="mt-1 text-sm text-slate-400">
-                Visualize your software supply chain.
+                Explore your software supply chain as an interactive security constellation.
               </p>
             </div>
           </div>
@@ -494,7 +489,7 @@ const DependencyGraph: React.FC = () => {
         />
 
         <StatCard
-          label="Vulnerable packages"
+          label="Vulnerable installations"
           value={vulnerablePackages.size}
           icon={<ShieldAlert size={19} />}
           color="red"
@@ -512,10 +507,11 @@ const DependencyGraph: React.FC = () => {
           </h2>
 
           <p className="mt-1 text-xs text-slate-400">
-            Follow the connections from left to right. Select a node for details.
+            Explore the attack surface. Pink animated edges trace observed root-to-vulnerability paths. Select a vulnerable node to isolate its paths.
           </p>
         </div>
 
+        <select aria-label="Graph filter" className="input-dark md:max-w-xs" value={mode} onChange={e => {setMode(e.target.value);setSelectedNode(null);}}><option value="all">All dependencies</option><option value="paths">Vulnerable dependency paths</option><option value="vulnerable">Vulnerable installations only</option><option value="direct">Direct dependencies</option></select>
         <div className="relative w-full md:max-w-xs">
           <Search
             size={16}
@@ -532,25 +528,32 @@ const DependencyGraph: React.FC = () => {
 
       </div>
 
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-cyan-400/15 bg-[#0c1527] p-3">
+        <span className="mr-2 text-xs font-bold uppercase tracking-widest text-cyan-300">View mode</span>
+        {[{id:"orbit",name:"Orbital galaxy"},{id:"tree",name:"Hierarchical map"}].map(v=><button key={v.id} onClick={()=>setLayoutMode(v.id)} className={`rounded-lg px-4 py-2 text-xs font-semibold transition ${layoutMode===v.id?"bg-cyan-400/20 text-cyan-200 ring-1 ring-cyan-400/40":"bg-white/5 text-slate-400 hover:text-white"}`}>{v.name}</button>)}
+        <button className="button-secondary ml-auto" onClick={()=>flow?.fitView({padding:0.22,duration:500})}>Fit network</button>
+        <button className="button-secondary" disabled={!search.trim()} onClick={()=>{const match=displayedNodes.find(n=>!n.hidden&&!n.data.dimmed);if(match) {flow?.fitView({nodes:[{id:match.id}],duration:500,maxZoom:1.1});setSelectedNode(graph.nodes.find(n=>n.id===match.id)??null);}}}>Focus search</button>
+        <span className="text-xs text-slate-400">{displayedNodes.filter(n=>!n.hidden).length} visible nodes</span>
+      </div>
       {/* LEGEND */}
 
       <div className="flex flex-wrap gap-x-6 gap-y-3 text-xs text-slate-300">
 
         <Legend color="#22d3ee" label="Project root" />
-        <Legend color="#60a5fa" label="Direct dependency" />
+        <Legend color="#a78bfa" label="Direct dependency" />
         <Legend color="#64748b" label="Transitive dependency" />
-        <Legend color="#fb5252" label="Vulnerable package" />
+        <Legend color="#fb5252" label="Vulnerable installation" />
 
       </div>
 
       {/* GRAPH CANVAS */}
 
       <div
-        className="relative overflow-hidden rounded-2xl border border-slate-700/80"
+        className="relative overflow-hidden rounded-2xl border border-violet-400/25 shadow-2xl shadow-violet-950/40"
         style={{
-          height: 740,
+          height: 780,
           background:
-            "radial-gradient(ellipse at 50% 50%, #17263a 0%, #0b1423 75%)",
+            "radial-gradient(ellipse at 50% 45%, #17254a 0%, transparent 55%), radial-gradient(ellipse at 15% 10%, #29194a 0%, transparent 45%), radial-gradient(ellipse at 90% 85%, #073747 0%, transparent 48%), #050914",
         }}
       >
 
@@ -565,6 +568,7 @@ const DependencyGraph: React.FC = () => {
           />
         </div>
 
+        {layoutError && <div className="absolute inset-0 z-20 grid place-items-center text-rose-300">Graph layout failed. Try rescanning.</div>}
         {loading && (
           <div className="absolute inset-0 z-20 flex items-center justify-center bg-[#0b1423]/80 backdrop-blur-sm">
             <div className="text-center">
@@ -577,15 +581,17 @@ const DependencyGraph: React.FC = () => {
         )}
 
         <ReactFlow
+          onInit={setFlow}
           nodes={displayedNodes}
-          edges={edges}
+          edges={displayedEdges}
           nodeTypes={nodeTypes}
           fitView
           fitViewOptions={{
             padding: 0.18,
             maxZoom: 0.9,
           }}
-          minZoom={0.04}
+          minZoom={0.005}
+          onlyRenderVisibleElements
           maxZoom={1.5}
           onNodeClick={(_, node) => {
             const original = graph.nodes.find(
@@ -599,9 +605,9 @@ const DependencyGraph: React.FC = () => {
         >
           <Background
             variant={BackgroundVariant.Dots}
-            color="#526985"
-            gap={25}
-            size={1}
+            color="#344565"
+            gap={32}
+            size={1.3}
           />
 
           <Controls
@@ -620,14 +626,12 @@ const DependencyGraph: React.FC = () => {
               if (node.id === "<root>") return "#22d3ee";
 
               if (
-                vulnerablePackages.has(
-                  (original?.name ?? "").toLowerCase()
-                )
+                vulnerablePackages.has(node.id)
               ) {
                 return "#fb5252";
               }
 
-              return original?.direct ? "#60a5fa" : "#475569";
+              return original?.direct ? "#a78bfa" : "#64748b";
             }}
             className="!border !border-slate-600 !bg-[#101b2b]"
           />
@@ -691,6 +695,8 @@ const DependencyGraph: React.FC = () => {
 
           </div>
 
+          <div className="px-5 pb-4 text-xs text-slate-400">{selectedNode.lockfile_path && <span className="text-cyan-300">Project: {selectedNode.lockfile_path} · </span>}Scopes: {selectedNode.scope?.join(", ") || "Unknown"} · Installation: <span className="break-all">{selectedNode.id}</span></div>
+          {selectedFindings.some(v => v.dependency_paths_truncated) && <p className="px-5 pb-3 text-xs text-amber-300">Some paths were truncated by the scanner; highlighted routes are observed paths only.</p>}
           {selectedFindings.length > 0 && (
             <div className="border-t border-slate-700/70 p-5">
 
@@ -735,7 +741,7 @@ const DependencyGraph: React.FC = () => {
           {selectedFindings.length === 0 && (
             <div className="border-t border-slate-700/70 p-5 text-sm text-emerald-300">
               <ShieldCheck className="mr-2 inline" size={16} />
-              No vulnerability findings associated with this package.
+              No vulnerability findings returned for this installation.
             </div>
           )}
 
@@ -823,4 +829,8 @@ const Detail = ({
 );
 
 export default DependencyGraph;
+
+
+
+
 

@@ -10,7 +10,7 @@ import DependencyGraph from "./pages/DependencyGraph";
 import RiskAnalysis from "./pages/RiskAnalysis";
 import Remediation from "./pages/Remediation";
 import History from "./pages/History";
-
+import GitHubPage from "./pages/Github.tsx";
 import type { ScanResult, ScanHistoryEntry } from "./types";
 import { Bell, ShieldCheck } from "lucide-react";
 
@@ -20,6 +20,7 @@ interface ScanContextType {
   history: ScanHistoryEntry[];
   addHistory: (entry: ScanHistoryEntry) => void;
   clearHistory: () => void;
+  renameHistory: (id: string, project: string) => void;
 }
 
 export const ScanResultContext = createContext<ScanContextType>({
@@ -28,6 +29,7 @@ export const ScanResultContext = createContext<ScanContextType>({
   history: [],
   addHistory: () => {},
   clearHistory: () => {},
+  renameHistory: () => {},
 });
 
 const pageNames: Record<string, string> = {
@@ -38,6 +40,7 @@ const pageNames: Record<string, string> = {
   "/risk": "Risk Intelligence",
   "/remediation": "Remediation",
   "/history": "Scan History",
+  "/github": "GitHub Repositories",
 };
 
 const App: React.FC = () => {
@@ -48,21 +51,23 @@ const App: React.FC = () => {
   const [history, setHistory] = useState<ScanHistoryEntry[]>(() => {
     try {
       const saved = localStorage.getItem("depguard-history");
-      return saved ? JSON.parse(saved) : [];
+      const parsed = saved ? JSON.parse(saved) : [];
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   });
 
   useEffect(() => {
-    localStorage.setItem("depguard-history", JSON.stringify(history));
+    try { localStorage.setItem("depguard-history", JSON.stringify(history)); } catch { console.warn("Scan history storage unavailable or full"); }
   }, [history]);
 
   const addHistory = (entry: ScanHistoryEntry) => {
-    setHistory((previous) => [entry, ...previous].slice(0, 20));
+    setHistory((previous) => [entry, ...previous.filter(item => item.id !== entry.id)].sort((a,b) => b.scanned_at.localeCompare(a.scanned_at)).slice(0, 20));
   };
 
   const clearHistory = () => setHistory([]);
+  const renameHistory = (id: string, project: string) => setHistory(previous => previous.map(h => h.id === id ? {...h, project: project.trim()} : h));
 
   return (
     <ScanResultContext.Provider
@@ -72,6 +77,7 @@ const App: React.FC = () => {
         history,
         addHistory,
         clearHistory,
+        renameHistory,
       }}
     >
       <div className="flex min-h-screen flex-col md:flex-row">
@@ -115,6 +121,7 @@ const App: React.FC = () => {
               <Route path="/remediation" element={<Remediation />} />
               <Route path="/history" element={<History />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
+              <Route path="/github" element={<GitHubPage />} />
             </Routes>
 
             <footer className="mt-12 border-t border-white/[0.06] py-5 text-center text-xs text-slate-600">
@@ -128,5 +135,11 @@ const App: React.FC = () => {
 };
 
 export default App;
+
+
+
+
+
+
 
 

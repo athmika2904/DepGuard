@@ -2,6 +2,7 @@
 import React, { useContext, useMemo, useState } from "react";
 import { Copy, Wrench, Check, ShieldCheck } from "lucide-react";
 import { ScanResultContext } from "../App";
+import { Link } from "react-router-dom";
 import EmptyState from "../components/EmptyState";
 import type { Vulnerability } from "../types";
 
@@ -78,7 +79,7 @@ const Remediation: React.FC = () => {
           {findings.map((item, index) => {
             const fixes = item.recommended_fixed_versions ?? [];
             const hasFix = item.remediation_status === "fix_available" && fixes.length > 0;
-            const command = hasFix
+            const command = hasFix && item.direct
               ? `npm install ${item.package_name}@${fixes[0]}`
               : "";
             const key = `${item.id}-${index}`;
@@ -110,7 +111,7 @@ const Remediation: React.FC = () => {
                 {hasFix ? (
                   <>
                     <div className="mt-5">
-                      <p className="eyebrow">Compatible fixed version(s)</p>
+                      <p className="eyebrow">Candidate fixed version(s) — validate compatibility</p>
                       <div className="mt-2 flex flex-wrap gap-2">
                         {fixes.map((version) => (
                           <span key={version} className="rounded-lg border border-emerald-400/15 bg-emerald-400/[0.06] px-3 py-1.5 text-sm font-semibold text-emerald-300">
@@ -120,7 +121,7 @@ const Remediation: React.FC = () => {
                       </div>
                     </div>
 
-                    <div className="mt-4 flex flex-col justify-between gap-3 rounded-xl bg-[#0b1323] p-4 sm:flex-row sm:items-center">
+                    {command && <div className="mt-4 flex flex-col justify-between gap-3 rounded-xl bg-[#0b1323] p-4 sm:flex-row sm:items-center">
                       <code className="break-all text-sm text-slate-300">
                         {command}
                       </code>
@@ -131,7 +132,7 @@ const Remediation: React.FC = () => {
                         {copied === key ? <Check size={15} /> : <Copy size={15} />}
                         {copied === key ? "Copied" : "Copy command"}
                       </button>
-                    </div>
+                    </div>}
                   </>
                 ) : (
                   <p className="mt-4 text-sm leading-6 text-amber-200">
@@ -141,8 +142,9 @@ const Remediation: React.FC = () => {
                   </p>
                 )}
 
+                {!item.direct && <div className="mt-4 rounded-xl bg-cyan-400/[0.05] p-3 text-sm text-slate-300"><p className="font-semibold text-cyan-300">Introducing direct dependencies (observed paths)</p><p className="mt-2 break-all">{[...new Set((item.dependency_paths ?? []).map(path => path[1]).filter(Boolean))].map(id => result.graph?.nodes.find(n => n.id === id)?.name ?? id).join(", ") || "Unknown"}{item.dependency_paths_truncated ? " (partial paths)" : ""}</p><p className="mt-2">Review parent upgrades first; do not install a transitive dependency directly just to silence the advisory.</p></div>}
                 <p className="mt-4 break-all border-t border-white/[0.06] pt-3 text-xs text-slate-500">
-                  Installation path: {item.installation_path}
+                  {item.lockfile_path && <span className="text-cyan-300">Run changes only in {item.lockfile_path.replace(/package-lock\.json$/, "") || "repository root"} · </span>}Installation path: {item.installation_path}
                 </p>
               </article>
             );
@@ -150,6 +152,8 @@ const Remediation: React.FC = () => {
         </div>
       )}
 
+      <section className="panel p-5"><h2 className="font-bold text-white">Remediation leverage</h2><p className="mt-2 text-xs text-slate-400">{result.remediation_leverage?.method ?? "Not available for this scan"}</p>{result.remediation_leverage?.candidates.map(c => <div key={c.node_id} className="mt-3 rounded-xl bg-white/[0.04] p-3"><p className="font-semibold text-violet-300">{c.package_name}@{c.installed_version}</p>{c.lockfile_path && <p className="text-xs text-cyan-300">Project: {c.lockfile_path}</p>}<p className="text-sm text-slate-300">{c.affected_vulnerable_installations} vulnerable installations · {c.coverage_percent.toFixed(1)}% coverage</p><p className="text-xs text-slate-400">{c.interpretation}</p></div>)}</section>
+      <Link to="/scan" className="button-primary">Rescan updated lockfile</Link> <Link to="/github" className="button-secondary">Rescan GitHub repository</Link>
       <div className="flex gap-3 rounded-xl border border-sky-400/15 bg-sky-400/[0.05] p-4">
         <ShieldCheck className="shrink-0 text-sky-300" size={18} />
         <p className="text-xs leading-6 text-slate-400">
@@ -163,4 +167,7 @@ const Remediation: React.FC = () => {
 };
 
 export default Remediation;
+
+
+
 

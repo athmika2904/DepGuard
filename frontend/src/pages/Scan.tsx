@@ -1,5 +1,5 @@
 
-import React, { useContext, useRef, useState } from "react";
+import React, { useContext, useEffect, useRef, useState } from "react";
 import {
   UploadCloud, FileJson, Download, LoaderCircle,
   CheckCircle2, AlertCircle, X, ScanSearch,
@@ -7,6 +7,8 @@ import {
 
 import { ScanResultContext } from "../App";
 import { uploadLockfile } from "../api/client";
+import ScanPerformance from "../components/ScanPerformance";
+import { snapshot } from "../api/history";
 import type { ScanResult } from "../types";
 
 const ScanPage: React.FC = () => {
@@ -14,6 +16,9 @@ const ScanPage: React.FC = () => {
 
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
+  const [elapsed, setElapsed] = useState(0);
+  const [project, setProject] = useState("");
+  useEffect(() => { if (!loading) return; const start = performance.now(); const timer = window.setInterval(() => setElapsed(performance.now()-start), 100); return () => window.clearInterval(timer); }, [loading]);
   const [error, setError] = useState("");
   const [success, setSuccess] = useState("");
   const inputRef = useRef<HTMLInputElement>(null);
@@ -44,21 +49,25 @@ const ScanPage: React.FC = () => {
       return;
     }
 
+    setElapsed(0);
     setLoading(true);
+    const start = performance.now();
     setError("");
     setSuccess("");
 
     try {
+      let detected = "";
+      try {
+        const lock = JSON.parse(await file.text());
+        const name = lock.packages?.[""]?.name || lock.name;
+        if (typeof name === "string") detected = name.trim();
+      } catch { /* Backend validates malformed lockfiles. */ }
+      const label = project.trim() || detected;
       const data: ScanResult = await uploadLockfile(file);
+      data.client_duration_ms = performance.now() - start;
       setResult(data);
 
-      addHistory({
-        id: `${Date.now()}`,
-        file_name: file.name,
-        scanned_at: new Date().toISOString(),
-        status: data.status,
-        risk_summary: data.risk_summary,
-      });
+      addHistory(snapshot(data, crypto.randomUUID(), file.name, label || `unassigned:${crypto.randomUUID()}`));
 
       setSuccess(
         data.status === "partial"
@@ -186,6 +195,7 @@ const ScanPage: React.FC = () => {
             </div>
           )}
 
+          <label className="mt-5 block text-xs text-slate-400">Project label (optional; defaults to lockfile project name)<input className="input-dark mt-2" value={project} onChange={e => setProject(e.target.value)} disabled={loading} placeholder="Auto-detect from lockfile" /></label>
           <button
             onClick={handleScan}
             disabled={loading || !file}
@@ -206,7 +216,7 @@ const ScanPage: React.FC = () => {
 
           {loading && (
             <p className="soft-pulse mt-4 text-center text-xs text-violet-300">
-              Parsing lockfile and checking vulnerability data...
+              Parsing lockfile and checking vulnerability data... {(elapsed/1000).toFixed(1)} s elapsed
             </p>
           )}
 
@@ -226,6 +236,7 @@ const ScanPage: React.FC = () => {
         </div>
       </section>
 
+      {result && <ScanPerformance result={result} />}
       {result && (
         <section className="panel p-6">
           <div className="flex flex-wrap items-center justify-between gap-4">
@@ -267,4 +278,5 @@ const ScanPage: React.FC = () => {
 };
 
 export default ScanPage;
+
 

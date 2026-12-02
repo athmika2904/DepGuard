@@ -1,3 +1,4 @@
+import ScanPerformance from "../components/ScanPerformance";
 
 import React, { useContext } from "react";
 import {
@@ -111,6 +112,13 @@ const Dashboard: React.FC = () => {
 
   return (
     <div className="space-y-7">
+      <ScanPerformance result={result} />
+      {result.projects && <section className="panel p-5">
+        <p className="eyebrow text-cyan-300">Repository intelligence</p>
+        <h2 className="mt-2 text-xl font-bold text-white">Project security breakdown</h2>
+        <p className="mt-2 text-sm text-slate-400">{result.projects.length} lockfiles · {result.unique_findings ?? 0} distinct advisory / package / version combinations · {result.risk_summary.total} installation-level findings</p>
+        <div className="mt-4 grid gap-3 lg:grid-cols-2">{result.projects.map(p => <article key={p.path} className="rounded-xl border border-white/10 bg-slate-950/60 p-4"><div className="flex flex-wrap items-center justify-between gap-2"><span className="text-xs uppercase tracking-wider text-cyan-300">{p.kind}</span><span className={p.status === "complete" ? "text-emerald-300 text-xs" : "text-amber-300 text-xs"}>{p.status}</span></div><h3 className="mt-2 break-all font-semibold text-white">{p.path}</h3>{p.error ? <p className="mt-3 text-sm text-rose-300">{p.error}</p> : <><div className="mt-4 grid grid-cols-3 gap-2"><div><p className="text-xs text-slate-500">Dependencies</p><p className="text-xl font-bold">{p.dependency_count}</p></div><div><p className="text-xs text-slate-500">Findings</p><p className="text-xl font-bold text-violet-300">{p.risk_summary?.total}</p></div><div><p className="text-xs text-slate-500">Scan latency</p><p className="text-xl font-bold text-cyan-300">{p.scan_duration_ms == null ? "—" : `${(p.scan_duration_ms/1000).toFixed(2)}s`}</p></div></div><p className="mt-3 text-xs text-slate-400">Contextual priorities: {p.contextual_summary?.critical ?? 0} critical · {p.contextual_summary?.high ?? 0} high · {p.contextual_summary?.medium ?? 0} medium · {p.contextual_summary?.low ?? 0} low</p></>}</article>)}</div>
+      </section>}
       <section className="relative overflow-hidden rounded-3xl border border-violet-400/15 bg-gradient-to-br from-[#1b2140] via-[#151b32] to-[#101a2c] p-7 md:p-9">
         <div className="absolute -right-10 -top-24 h-72 w-72 rounded-full bg-violet-500/15 blur-3xl" />
         <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-center">
@@ -316,5 +324,8 @@ const Dashboard: React.FC = () => {
 };
 
 export default Dashboard;
+
+
+
 
 

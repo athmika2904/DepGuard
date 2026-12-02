@@ -1,4 +1,3 @@
-
 import React from "react";
 import { NavLink } from "react-router-dom";
 import {
@@ -11,11 +10,13 @@ import {
   History,
   ShieldCheck,
   Boxes,
+  Github,
 } from "lucide-react";
 
 const items = [
   { to: "/dashboard", label: "Overview", icon: Activity },
   { to: "/scan", label: "New Scan", icon: ScanSearch },
+  { to: "/github", label: "GitHub", icon: Github },
   { to: "/vulnerabilities", label: "Vulnerabilities", icon: ShieldAlert },
   { to: "/graph", label: "Dependency Graph", icon: GitBranch },
   { to: "/risk", label: "Risk Intelligence", icon: Gauge },

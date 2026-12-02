@@ -1,99 +1,32 @@
-
-import React, { useContext } from "react";
-import { Trash2, Clock3, FileJson, CheckCircle2, AlertTriangle } from "lucide-react";
+import React, { useContext, useState } from "react";
+import { LineChart, Line, XAxis, YAxis, Tooltip, CartesianGrid, ResponsiveContainer } from "recharts";
 import { ScanResultContext } from "../App";
 import EmptyState from "../components/EmptyState";
-
 const History: React.FC = () => {
-  const { history, clearHistory } = useContext(ScanResultContext);
-
-  const handleClear = () => {
-    if (window.confirm("Clear all locally saved scan history?")) {
-      clearHistory();
-    }
-  };
-
-  return (
-    <div className="space-y-7">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <p className="eyebrow">Previous analyses</p>
-          <h1 className="page-title mt-2">Scan history</h1>
-          <p className="page-subtitle">
-            Recent scans saved locally in this browser.
-          </p>
-        </div>
-
-        {history.length > 0 && (
-          <button onClick={handleClear} className="button-secondary border-rose-400/20 text-rose-300 hover:bg-rose-400/10">
-            <Trash2 size={16} /> Clear history
-          </button>
-        )}
-      </div>
-
-      {history.length === 0 ? (
-        <EmptyState
-          title="No scan history available"
-          description="Your completed scans will appear here."
-        />
-      ) : (
-        <div className="space-y-3">
-          {history.map((item) => (
-            <article key={item.id} className="panel panel-hover p-5">
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex min-w-0 items-center gap-4">
-                  <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-violet-400/10 text-violet-300">
-                    <FileJson size={22} />
-                  </div>
-
-                  <div className="min-w-0">
-                    <h2 className="truncate font-bold text-white">
-                      {item.file_name}
-                    </h2>
-                    <p className="mt-1 flex items-center gap-2 text-xs text-slate-500">
-                      <Clock3 size={13} />
-                      {new Date(item.scanned_at).toLocaleString()}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-3">
-                  {item.status === "complete" ? (
-                    <span className="flex items-center gap-1.5 rounded-full bg-emerald-400/10 px-3 py-1.5 text-xs font-semibold text-emerald-300">
-                      <CheckCircle2 size={14} /> Complete
-                    </span>
-                  ) : (
-                    <span className="flex items-center gap-1.5 rounded-full bg-amber-400/10 px-3 py-1.5 text-xs font-semibold text-amber-300">
-                      <AlertTriangle size={14} /> Partial
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <div className="mt-5 grid grid-cols-2 gap-3 border-t border-white/[0.06] pt-4 sm:grid-cols-5">
-                {(["critical", "high", "medium", "low", "unknown"] as const).map((level) => (
-                  <div key={level}>
-                    <p className="text-[10px] uppercase tracking-wider text-slate-500">
-                      {level}
-                    </p>
-                    <p className="mt-1 text-lg font-bold text-white">
-                      {item.risk_summary[level] ?? 0}
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </article>
-          ))}
-        </div>
-      )}
-
-      <p className="text-xs leading-5 text-slate-600">
-        Scan history is stored in your browser's local storage. It is not
-        persisted by the backend or synchronized between devices.
-      </p>
-    </div>
-  );
+ const {history,clearHistory,renameHistory} = useContext(ScanResultContext);
+ const [project,setProject] = useState(""); const [older,setOlder] = useState(""); const [newer,setNewer] = useState("");
+ const keyFor = (h: typeof history[number]) => h.project || `unassigned:${h.id}`;
+ const isUnassigned = (key:string) => key.startsWith("unassigned:");
+ const projects = [...new Set(history.map(keyFor))];
+ const group = projects.includes(project) ? project : projects[0] || "";
+ const entries = history.filter(h=>keyFor(h)===group).slice().sort((a,b)=>a.scanned_at.localeCompare(b.scanned_at));
+ const complete = entries.filter(h=>h.status==="complete" && Array.isArray(h.findings));
+ const a = entries.find(h=>h.id===older) ?? complete[complete.length-2];
+ const b = entries.find(h=>h.id===newer) ?? complete[complete.length-1];
+ const valid = !isUnassigned(group) && !!a && !!b && a.id!==b.id && a.scanned_at<=b.scanned_at && a.status==="complete" && b.status==="complete" && !!a.findings && !!b.findings;
+ const oldSet = new Set(a?.findings ?? []); const newSet = new Set(b?.findings ?? []);
+ const added = valid ? [...newSet].filter(k=>!oldSet.has(k)) : []; const removed = valid ? [...oldSet].filter(k=>!newSet.has(k)) : [];
+ const label = (key:string) => {try {const [path,name,id]=JSON.parse(key);return `${name} · ${id} · ${path}`;} catch{return key;}};
+ const chart = entries.map(h=>({date:new Date(h.scanned_at).toLocaleString(),findings:h.status==="complete"?h.risk_summary.total:null,risk:h.status==="complete"?h.average_risk??null:null}));
+ return <div className="space-y-6"><div className="flex justify-between gap-4"><div><p className="eyebrow">Security intelligence</p><h1 className="page-title">Scan history & trends</h1><p className="page-subtitle">Compare scans of the same project; partial scans cannot establish resolution.</p></div><button className="button-secondary" onClick={()=>{if(confirm("Clear local scan history?"))clearHistory();}}>Clear history</button></div>
+ {!history.length ? <EmptyState title="No scan history" description="Run a scan to begin tracking changes."/> : <>
+ <section className="panel p-5"><label className="eyebrow">Project</label><select className="input-dark mt-2" value={group} onChange={e=>{setProject(e.target.value);setOlder("");setNewer("");}}>{!projects.length&&<option value="">No labelled projects</option>}{projects.map(p=><option key={p} value={p}>{isUnassigned(p) ? `Unlabelled · ${new Date(history.find(h=>keyFor(h)===p)!.scanned_at).toLocaleString()}` : p}</option>)}</select><p className="mt-2 text-xs text-slate-400">Manual scans now detect the lockfile name automatically. Assign older unlabelled scans below; only group scans from the same project. GitHub scans appear after opening or importing repository results.</p>
+ {entries.length === 1 && <p className="mt-4 text-sm text-cyan-300">One scan available. Run another scan of this project to see changes over time.</p>}{!chart.some(c=>c.findings!==null) && <p className="mt-3 text-sm text-amber-300">No complete scans available for trend analysis.</p>}<div className="mt-5 grid gap-4 lg:grid-cols-2">{([{key:"findings",title:"Vulnerability findings",color:"#22d3ee"},{key:"risk",title:"Mean contextual risk / 100",color:"#a78bfa"}]).map(metric=><div key={metric.key}><h2 className="mb-3 font-semibold">{metric.title}</h2><ResponsiveContainer width="100%" height={240}><LineChart data={chart}><CartesianGrid stroke="#26334a" strokeDasharray="3 3"/><XAxis dataKey="date" tick={{fontSize:10}}/><YAxis domain={metric.key==="risk"?[0,100]:[0,"auto"]}/><Tooltip contentStyle={{background:"#111a2c",border:"1px solid #475569"}}/><Line type="monotone" dataKey={metric.key} stroke={metric.color} strokeWidth={3} dot={{r:5}} activeDot={{r:7}} connectNulls={false}/></LineChart></ResponsiveContainer></div>)}</div></section>
+ <section className="panel p-5"><h2 className="font-bold">Compare two scans</h2><div className="mt-3 grid gap-3 sm:grid-cols-2">{[{name:"Older scan",value:a?.id??"",set:setOlder},{name:"Newer scan",value:b?.id??"",set:setNewer}].map(c=><label key={c.name} className="text-sm text-slate-400">{c.name}<select className="input-dark mt-1" value={c.value} onChange={e=>c.set(e.target.value)}><option value="">Select scan</option>{complete.map(h=><option key={h.id} value={h.id}>{new Date(h.scanned_at).toLocaleString()} · {h.status}</option>)}</select></label>)}</div>
+ {valid ? <div className="mt-5 grid gap-4 sm:grid-cols-2">{[{title:"Newly observed",rows:added,color:"text-rose-300"},{title:"No longer observed",rows:removed,color:"text-emerald-300"}].map(c=><div key={c.title} className="rounded-xl bg-white/[0.04] p-4"><h3 className={`font-bold ${c.color}`}>{c.title}: {c.rows.length}</h3><div className="max-h-64 overflow-auto">{c.rows.map(k=><p key={k} className="mt-2 break-all text-xs text-slate-300">{label(k)}</p>)}</div></div>)}<p className="text-sm text-slate-300">Finding count change: {b.risk_summary.total-a.risk_summary.total}</p><p className="text-sm text-slate-300">Mean contextual risk change: {a.average_risk!=null&&b.average_risk!=null?(b.average_risk-a.average_risk).toFixed(2):"Unavailable"}</p></div>:<p className="mt-4 text-sm text-amber-300">Select two chronological complete scans with finding snapshots.</p>}<p className="mt-3 text-xs text-slate-500">Identity uses installation path, package and advisory ID. Changes in advisory data or installation paths can also change the observed set.</p></section>
+ <section className="space-y-3">{history.map(h=><article key={h.id} className="panel p-4"><div className="flex flex-wrap justify-between gap-2"><strong>{h.file_name} · {isUnassigned(keyFor(h)) ? "Unlabelled" : h.project}</strong><span className="text-xs text-slate-400">{new Date(h.scanned_at).toLocaleString()}</span></div><p className="mt-2 text-sm text-slate-300">{h.status} · {h.risk_summary.total} findings · {h.scan_duration_ms==null?"Latency unavailable":`${(h.scan_duration_ms/1000).toFixed(2)} s`}</p>{isUnassigned(keyFor(h)) && <button className="button-secondary mt-3" onClick={()=>{const name=window.prompt("Enter the actual project name for this scan");if(name?.trim() && !name.trim().startsWith("unassigned:")){renameHistory(h.id,name.trim());setProject(name.trim());setOlder("");setNewer("");}}}>Assign project</button>}</article>)}</section></>}
+ <p className="text-xs text-slate-500">Up to 20 snapshots stored locally in this browser. Clear history on shared devices; repository and package information is not encrypted by this app. Older summaries remain readable but cannot be compared at finding level.</p></div>;
 };
-
 export default History;
+
 

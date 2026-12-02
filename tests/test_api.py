@@ -147,9 +147,12 @@ def test_scan_success(monkeypatch):
     body = response.json()
 
     assert body["status"] == "complete"
+    assert isinstance(body["scan_duration_ms"], (int, float))
+    assert body["scan_duration_ms"] >= 0
     assert body["vulnerabilities"] == {}
     assert body["errors"] == {}
 
     assert "nodes" in body["graph"]
     assert "edges" in body["graph"]
+
 
