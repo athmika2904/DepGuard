@@ -8,6 +8,7 @@ import ScanPage from "./pages/Scan";
 import Vulnerabilities from "./pages/Vulnerabilities";
 import DependencyGraph from "./pages/DependencyGraph";
 import RiskAnalysis from "./pages/RiskAnalysis";
+import ResearchLab from "./pages/ResearchLab.tsx"
 import Remediation from "./pages/Remediation";
 import History from "./pages/History";
 import GitHubPage from "./pages/Github.tsx";
@@ -38,6 +39,7 @@ const pageNames: Record<string, string> = {
   "/vulnerabilities": "Vulnerabilities",
   "/graph": "Dependency Graph",
   "/risk": "Risk Intelligence",
+  "/research": "Research Lab",
   "/remediation": "Remediation",
   "/history": "Scan History",
   "/github": "GitHub Repositories",
@@ -118,6 +120,7 @@ const App: React.FC = () => {
               <Route path="/vulnerabilities" element={<Vulnerabilities />} />
               <Route path="/graph" element={<DependencyGraph />} />
               <Route path="/risk" element={<RiskAnalysis />} />
+              <Route path="/research" element={<ResearchLab />} />
               <Route path="/remediation" element={<Remediation />} />
               <Route path="/history" element={<History />} />
               <Route path="*" element={<Navigate to="/dashboard" replace />} />
@@ -135,6 +138,9 @@ const App: React.FC = () => {
 };
 
 export default App;
+
+
+
 
 
 

@@ -20,6 +20,7 @@ const items = [
   { to: "/vulnerabilities", label: "Vulnerabilities", icon: ShieldAlert },
   { to: "/graph", label: "Dependency Graph", icon: GitBranch },
   { to: "/risk", label: "Risk Intelligence", icon: Gauge },
+  { to: "/research", label: "Research Lab", icon: Boxes },
   { to: "/remediation", label: "Remediation", icon: Wrench },
   { to: "/history", label: "Scan History", icon: History },
 ];
@@ -89,5 +90,8 @@ const Sidebar: React.FC = () => {
 };
 
 export default Sidebar;
+
+
+
 
 

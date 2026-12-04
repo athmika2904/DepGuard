@@ -11,7 +11,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .models.scan_result import ScanResultModel
-
+from .routers import research as research_router
 from .routers import github as github_router
 from .services import storage
 from .services.phase3 import run_scan
@@ -170,6 +170,7 @@ async def scan_endpoint(
 # ---------------------------------------------------------
 
 app.include_router(github_router.router)
+app.include_router(research_router.router)
 
 
 # ---------------------------------------------------------
