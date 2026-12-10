@@ -15,6 +15,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 class Settings(BaseSettings):
     # Reserved for later phases
     mongodb_uri: str | None = None
+    mongodb_database: str = "depguard"
     github_app_id: str | None = None
     github_private_key_path: str | None = None
 
@@ -43,7 +44,6 @@ class Settings(BaseSettings):
     public_base_url: str | None = None
 
     # ---- Storage / sessions ---------------------------------------------
-    database_path: str = str(PROJECT_ROOT / "data" / "depguard.db")
     session_ttl_days: int = 14
     session_cookie_secure: bool = False  # set True when served over HTTPS
 
@@ -55,3 +55,4 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+

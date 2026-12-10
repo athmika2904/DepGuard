@@ -1,5 +1,5 @@
 
-import React, { createContext, useEffect, useState } from "react";
+import React, { createContext, useState } from "react";
 import { Routes, Route, Navigate, useLocation } from "react-router-dom";
 import Sidebar from "./components/Sidebar";
 
@@ -8,11 +8,12 @@ import ScanPage from "./pages/Scan";
 import Vulnerabilities from "./pages/Vulnerabilities";
 import DependencyGraph from "./pages/DependencyGraph";
 import RiskAnalysis from "./pages/RiskAnalysis";
-import ResearchLab from "./pages/ResearchLab.tsx"
+import ResearchLab from "./pages/ResearchLab";
 import Remediation from "./pages/Remediation";
 import History from "./pages/History";
 import GitHubPage from "./pages/Github.tsx";
 import type { ScanResult, ScanHistoryEntry } from "./types";
+import AuthGate, { authRequest, type Account } from "./components/AuthGate.tsx";
 import { Bell, ShieldCheck } from "lucide-react";
 
 interface ScanContextType {
@@ -45,31 +46,27 @@ const pageNames: Record<string, string> = {
   "/github": "GitHub Repositories",
 };
 
-const App: React.FC = () => {
+const Workspace: React.FC<{user:Account; initialHistory:ScanHistoryEntry[]; logout:()=>Promise<void>}> = ({user, initialHistory, logout}) => {
   const location = useLocation();
 
   const [scanResult, setScanResult] = useState<ScanResult | null>(null);
 
-  const [history, setHistory] = useState<ScanHistoryEntry[]>(() => {
-    try {
-      const saved = localStorage.getItem("depguard-history");
-      const parsed = saved ? JSON.parse(saved) : [];
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  });
-
-  useEffect(() => {
-    try { localStorage.setItem("depguard-history", JSON.stringify(history)); } catch { console.warn("Scan history storage unavailable or full"); }
-  }, [history]);
-
-  const addHistory = (entry: ScanHistoryEntry) => {
-    setHistory((previous) => [entry, ...previous.filter(item => item.id !== entry.id)].sort((a,b) => b.scanned_at.localeCompare(a.scanned_at)).slice(0, 20));
+  const [history, setHistory] = useState<ScanHistoryEntry[]>(initialHistory);
+  const [saveError, setSaveError] = useState("");
+  const [logoutError, setLogoutError] = useState("");
+  const pending = React.useRef<Promise<unknown>>(Promise.resolve());
+  const latest = React.useRef(initialHistory);
+  const persist = (next:ScanHistoryEntry[]) => {
+    latest.current=next; setHistory(next);
+    pending.current=pending.current.catch(()=>{}).then(()=>authRequest("history",{account_id:user.id,entries:next})).then(()=>setSaveError("")).catch(e=>setSaveError(e.message || "History save failed"));
   };
 
-  const clearHistory = () => setHistory([]);
-  const renameHistory = (id: string, project: string) => setHistory(previous => previous.map(h => h.id === id ? {...h, project: project.trim()} : h));
+  const addHistory = (entry: ScanHistoryEntry) => {
+    persist([entry, ...latest.current.filter(item => item.id !== entry.id)].sort((a,b) => b.scanned_at.localeCompare(a.scanned_at)).slice(0, 20));
+  };
+
+  const clearHistory = () => persist([]);
+  const renameHistory = (id: string, project: string) => persist(latest.current.map(h => h.id === id ? {...h, project: project.trim()} : h));
 
   return (
     <ScanResultContext.Provider
@@ -98,7 +95,7 @@ const App: React.FC = () => {
               <div className="hidden items-center gap-2 rounded-full border border-emerald-400/15 bg-emerald-400/[0.06] px-3 py-2 sm:flex">
                 <span className="h-2 w-2 rounded-full bg-emerald-400" />
                 <span className="text-xs font-medium text-emerald-300">
-                  Local workspace
+                  {user.name}
                 </span>
               </div>
 
@@ -106,6 +103,7 @@ const App: React.FC = () => {
                 <Bell size={16} className="text-slate-400" />
               </div>
 
+              <button className="rounded-xl border border-white/10 px-3 py-2 text-xs text-slate-200 hover:bg-white/10" onClick={async()=>{try{await pending.current;await logout();}catch(e){setLogoutError(e instanceof Error?e.message:"Logout failed");}}}>Sign out</button>
               <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-violet-500/15 text-violet-300">
                 <ShieldCheck size={18} />
               </div>
@@ -113,6 +111,7 @@ const App: React.FC = () => {
           </header>
 
           <div className="mx-auto w-full max-w-[1600px] p-5 md:p-8">
+            {(saveError || logoutError) && <p role="alert" className="mb-4 rounded-xl bg-rose-500/10 p-3 text-rose-300">{saveError || logoutError}{saveError && <button className="ml-3 underline" onClick={()=>persist(latest.current)}>Retry saving</button>}</p>}
             <Routes>
               <Route path="/" element={<Navigate to="/dashboard" replace />} />
               <Route path="/dashboard" element={<Dashboard />} />
@@ -137,7 +136,12 @@ const App: React.FC = () => {
   );
 };
 
+const App: React.FC = () => <AuthGate>{(user,history,logout)=><Workspace key={user.id} user={user} initialHistory={history} logout={logout}/>}</AuthGate>;
+
 export default App;
+
+
+
 
 
 

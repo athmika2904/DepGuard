@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from ..config import settings
 from ..services import github_client as gh
-from ..services import storage
+from ..services import storage, account_service as accounts
 from ..services.repository_scan import PREFIX, classify, policy_mode, select_paths, scan_projects
 from ..services.phase3 import run_scan
 from ..services.scan_service import (
@@ -63,7 +63,9 @@ def _require_configured() -> None:
 
 def _optional_user(request: Request) -> dict[str, Any] | None:
     session_id = request.cookies.get(SESSION_COOKIE)
-    return storage.get_session_user(session_id) if session_id else None
+    user = storage.get_session_user(session_id) if session_id else None
+    account = getattr(request.state, "account", None)
+    return user if user and account and accounts.owns_github(account["id"], user["id"]) else None
 
 
 def current_user(request: Request) -> dict[str, Any]:
@@ -208,7 +210,7 @@ async def github_login(request: Request):
     response = RedirectResponse(gh.build_authorize_url(state))
     response.set_cookie(
         STATE_COOKIE,
-        state,
+        state + "." + accounts.digest(request.cookies[accounts.COOKIE]),
         max_age=600,
         httponly=True,
         samesite="lax",
@@ -235,7 +237,7 @@ async def github_callback(
         not code
         or not state
         or not expected_state
-        or not secrets.compare_digest(state, expected_state)
+        or not secrets.compare_digest(state + "." + accounts.digest(request.cookies[accounts.COOKIE]), expected_state)
     ):
         return _frontend_redirect(
             github_error="Invalid OAuth state. Please try connecting again."
@@ -247,6 +249,10 @@ async def github_callback(
 
     except gh.GitHubError as exc:
         return _frontend_redirect(github_error=exc.message)
+
+    account = request.state.account
+    if not accounts.link_github(account["id"], profile["id"]):
+        return _frontend_redirect(github_error="This GitHub identity is linked to another DepGuard account, or this account already has a different GitHub identity.")
 
     storage.upsert_user(
         user_id=profile["id"],

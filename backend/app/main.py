@@ -11,9 +11,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from .models.scan_result import ScanResultModel
-from .routers import research as research_router
+
 from .routers import github as github_router
 from .services import storage
+from .services.mongo_db import init_db, close_db
 from .services.phase3 import run_scan
 from .services.scan_service import (
     ScanServiceError,
@@ -25,12 +26,16 @@ from .services.scan_service import (
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Scans that were still "running" when the server stopped can never finish.
+    init_db()
     interrupted = storage.fail_interrupted_scans()
 
     if interrupted:
         logging.warning("Marked %d interrupted scan(s) as failed", interrupted)
 
-    yield
+    try:
+        yield
+    finally:
+        close_db()
 
 
 app = FastAPI(
@@ -169,7 +174,11 @@ async def scan_endpoint(
 # GitHub integration (Phase 2)
 # ---------------------------------------------------------
 
+from .routers import auth as auth_router
+app.middleware("http")(auth_router.protect_api)
+app.include_router(auth_router.router)
 app.include_router(github_router.router)
+from .routers import research as research_router
 app.include_router(research_router.router)
 
 
