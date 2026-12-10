@@ -22,12 +22,17 @@ def init_db():
             db.accounts.create_index('email', unique=True)
             db.account_sessions.create_index('expires', expireAfterSeconds=0)
             db.account_sessions.create_index('account_id')
+            # Keep the original ownership index for legacy GitHub data.
             db.github_links.create_index('github_id', unique=True)
+            db.github_bindings.create_index('account_id')
+            db.github_oauth_states.create_index('expires', expireAfterSeconds=0)
+            db.email_challenges.create_index('expires', expireAfterSeconds=0)
             db.auth_attempts.create_index('expires', expireAfterSeconds=0)
             db.github_sessions.create_index('expires_at', expireAfterSeconds=0)
             db.github_sessions.create_index('user_id')
             db.repositories.create_index([('user_id', 1), ('full_name', 1)], unique=True)
             db.repositories.create_index([('full_name', 1), ('auto_scan', 1)])
+            db.scans.create_index([('status', 1), ('heartbeat_at', 1)])
             db.scans.create_index([('user_id', 1), ('full_name', 1), ('started_at', -1)])
             db.scans.create_index([('user_id', 1), ('full_name', 1), ('lockfile_path', 1), ('commit_sha', 1)])
         except Exception:

@@ -8,6 +8,7 @@ import zlib
 from datetime import datetime, timedelta, timezone
 from gridfs import GridFS
 from .mongo_db import get_db, init_db
+from .token_cipher import cipher, encrypt_token, decrypt_token
 
 
 def now_iso():
@@ -18,9 +19,55 @@ def _session_key(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+def migrate_github_tokens():
+    """Idempotent migration. Stop old application versions before running it.
+
+    Validate existing ciphertext before modifying plaintext records. Atomic
+    compare-and-set updates avoid overwriting a simultaneous reauthorization.
+    """
+    cipher()  # fail closed before accepting requests if key is absent/invalid
+    collection = get_db().github_users
+    for row in collection.find({'access_token_encrypted': {'$type': 'string'}},
+                               {'access_token_encrypted': 1}):
+        decrypt_token(row['access_token_encrypted'])
+    count = 0
+    for row in collection.find({'access_token': {'$type': 'string', '$ne': ''}},
+                               {'access_token': 1, 'access_token_encrypted': 1}):
+        original = row['access_token']
+        if row.get('access_token_encrypted'):
+            # Do not silently choose between conflicting credentials.
+            if decrypt_token(row['access_token_encrypted']) != original:
+                raise RuntimeError('Conflicting GitHub credential fields; restore a consistent backup.')
+            encrypted = row['access_token_encrypted']
+        else:
+            encrypted = encrypt_token(original)
+        result = collection.update_one(
+            {'_id': row['_id'], 'access_token': original,
+             'access_token_encrypted': row.get('access_token_encrypted')},
+            {'$set': {'access_token_encrypted': encrypted}, '$unset': {'access_token': ''}})
+        count += result.modified_count
+    collection.update_many({'access_token': {'$in': [None, '']}, 'access_token_encrypted': {'$exists': False}},
+                           {'$unset': {'access_token': ''}})
+    return count
+
+
 def upsert_user(user_id, login, name, avatar_url, access_token):
     get_db().github_users.update_one({'_id': user_id}, {'$set': {'login': login, 'name': name,
-        'avatar_url': avatar_url, 'access_token': access_token}, '$setOnInsert': {'created_at': now_iso()}}, upsert=True)
+        'avatar_url': avatar_url, 'access_token_encrypted': encrypt_token(access_token)},
+        '$unset': {'access_token': ''}, '$setOnInsert': {'created_at': now_iso()}}, upsert=True)
+
+
+def get_user(user_id):
+    row = get_db().github_users.find_one({'_id': user_id})
+    if not row or not row.get('access_token_encrypted'):
+        return None
+    return {'id': row['_id'], **{k: row.get(k) for k in ('login','name','avatar_url')},
+            'access_token': decrypt_token(row['access_token_encrypted'])}
+
+
+def has_other_hook_subscriber(user_id, full_name, hook_id):
+    return get_db().repositories.find_one({'user_id': {'$ne': user_id}, 'full_name': full_name,
+        'webhook_id': hook_id, 'auto_scan': True}, {'_id': 1}) is not None
 
 
 def create_session(user_id, ttl_days):
@@ -36,10 +83,7 @@ def get_session_user(session_id):
         return None
     db = get_db()
     session = db.github_sessions.find_one({'_id': _session_key(session_id), 'expires_at': {'$gt': datetime.now(timezone.utc)}})
-    row = db.github_users.find_one({'_id': session['user_id']}) if session else None
-    if not row or not row.get('access_token'):
-        return None
-    return {'id': row['_id'], **{k: row.get(k) for k in ('login','name','avatar_url','access_token')}}
+    return get_user(session['user_id']) if session else None
 
 
 def delete_session(session_id):
@@ -48,7 +92,7 @@ def delete_session(session_id):
 
 def disconnect_user(user_id):
     db = get_db()
-    db.github_users.update_one({'_id': user_id}, {'$set': {'access_token': None}})
+    db.github_users.update_one({'_id': user_id}, {'$unset': {'access_token': '', 'access_token_encrypted': ''}})
     db.github_sessions.delete_many({'user_id': user_id})
     db.repositories.update_many({'user_id': user_id}, {'$set': {'auto_scan': False, 'webhook_id': None}})
 
@@ -99,8 +143,8 @@ def find_auto_scan_repositories(full_name):
     db = get_db()
     result = []
     for row in db.repositories.find({'full_name': full_name, 'auto_scan': True}):
-        user = db.github_users.find_one({'_id': row['user_id']})
-        if user and user.get('access_token'):
+        user = get_user(row['user_id'])
+        if user:
             result.append({**_repo_dict(row), 'access_token': user['access_token']})
     return result
 
@@ -119,7 +163,7 @@ def create_scan(user_id, full_name, branch, lockfile_path, trigger, commit_sha=N
     scan_id = uuid.uuid4().hex
     get_db().scans.insert_one({'_id': scan_id, 'user_id': user_id, 'full_name': full_name,
         'branch': branch, 'lockfile_path': lockfile_path, 'trigger': trigger, 'commit_sha': commit_sha,
-        'status': 'running', 'started_at': now_iso()})
+        'status': 'running', 'started_at': now_iso(), 'heartbeat_at': datetime.now(timezone.utc)})
     return scan_id
 
 
@@ -147,9 +191,22 @@ def fail_scan(scan_id, error):
     get_db().scans.update_one({'_id': scan_id, 'status': 'running'}, {'$set': {'status': 'failed', 'error': error, 'finished_at': now_iso()}})
 
 
+SCAN_LEASE_SECONDS = 600
+
+
+def heartbeat_scan(scan_id):
+    return bool(get_db().scans.update_one({'_id': scan_id, 'status': 'running'},
+        {'$set': {'heartbeat_at': datetime.now(timezone.utc)}}).matched_count)
+
+
 def fail_interrupted_scans():
-    return get_db().scans.update_many({'status': 'running'}, {'$set': {'status': 'failed', 'finished_at': now_iso(),
-        'error': 'Scan was interrupted by a server restart.'}}).modified_count
+    """Recover only expired leases; a second worker must not kill live scans."""
+    cutoff = datetime.now(timezone.utc) - timedelta(seconds=SCAN_LEASE_SECONDS)
+    return get_db().scans.update_many({'status': 'running', '$or': [
+        {'heartbeat_at': {'$lt': cutoff}},
+        {'heartbeat_at': {'$exists': False}, 'started_at': {'$lt': cutoff.isoformat()}}
+    ]}, {'$set': {'status': 'failed', 'finished_at': now_iso(),
+                  'error': 'Scan stopped reporting progress and its recovery lease expired.'}}).modified_count
 
 
 def get_scan(user_id, scan_id):
@@ -177,4 +234,7 @@ def has_active_or_done_scan_for_commit(user_id, full_name, lockfile_path, commit
 def has_running_scan(user_id, full_name):
     row = get_db().scans.find_one({**_repo_query(user_id, full_name), 'status': 'running'}, {'_id': 1})
     return row['_id'] if row else None
+
+
+
 

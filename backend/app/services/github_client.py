@@ -131,7 +131,7 @@ def _client() -> httpx.AsyncClient:
 # OAuth
 # ---------------------------------------------------------------------------
 
-def build_authorize_url(state: str) -> str:
+def build_authorize_url(state: str, login: str | None = None, challenge: str | None = None) -> str:
     query = urllib.parse.urlencode(
         {
             "client_id": settings.github_client_id,
@@ -139,12 +139,15 @@ def build_authorize_url(state: str) -> str:
             "scope": settings.github_oauth_scopes,
             "state": state,
             "allow_signup": "false",
+            "prompt": "select_account",
+            **({"login": login} if login else {}),
+            **({"code_challenge": challenge, "code_challenge_method": "S256"} if challenge else {}),
         }
     )
     return f"{OAUTH_URL}/login/oauth/authorize?{query}"
 
 
-async def exchange_code_for_token(code: str) -> str:
+async def exchange_code_for_token(code: str, verifier: str | None = None) -> str:
     async with _client() as client:
         response = await client.post(
             f"{OAUTH_URL}/login/oauth/access_token",
@@ -153,6 +156,7 @@ async def exchange_code_for_token(code: str) -> str:
                 "client_id": settings.github_client_id,
                 "client_secret": settings.github_client_secret,
                 "code": code,
+                **({"code_verifier": verifier} if verifier else {}),
                 "redirect_uri": settings.github_redirect_uri,
             },
         )

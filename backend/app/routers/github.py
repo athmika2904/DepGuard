@@ -6,11 +6,17 @@ and push-webhook based automatic rescanning.
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
+import base64
+import hashlib
 import json
 import logging
 import secrets
 import urllib.parse
 from typing import Any, Literal
+from datetime import datetime, timedelta, timezone
+from ..services.mongo_db import get_db
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, RedirectResponse
@@ -61,20 +67,71 @@ def _require_configured() -> None:
         )
 
 
+def _account_id(request: Request) -> str:
+    account = getattr(request.state, "account", None)
+    if not account:
+        raise HTTPException(401, "Sign in to DepGuard first")
+    return account["id"]
+
+
+def _owned_user(request: Request, connection_id: str) -> dict[str, Any]:
+    # Never treat an arbitrary client-provided ID as an authorization credential.
+    account_id = _account_id(request)
+    for key in accounts.github_connection_ids(account_id):
+        if str(key) == connection_id and accounts.owns_github(account_id, key):
+            user = storage.get_user(key)
+            if user:
+                return user
+    raise HTTPException(404, "GitHub connection not found or disconnected")
+
+
 def _optional_user(request: Request) -> dict[str, Any] | None:
     session_id = request.cookies.get(SESSION_COOKIE)
     user = storage.get_session_user(session_id) if session_id else None
-    account = getattr(request.state, "account", None)
-    return user if user and account and accounts.owns_github(account["id"], user["id"]) else None
+    account_id = _account_id(request)
+    return user if user and accounts.owns_github(account_id, user["id"]) else None
 
 
 def current_user(request: Request) -> dict[str, Any]:
-    user = _optional_user(request)
+    connection_id = request.headers.get("X-DepGuard-GitHub-Connection")
+    if not connection_id:
+        raise HTTPException(409, "Select a GitHub account and reload the workspace.")
+    return _owned_user(request, connection_id)
 
-    if user is None:
-        raise HTTPException(status_code=401, detail="Not connected to GitHub")
 
-    return user
+def _public_user(user):
+    return {"connection_id": str(user["id"]), **{k: user.get(k) for k in ("login", "name", "avatar_url")}}
+
+
+def _connections(request):
+    return [ _public_user(user) for key in accounts.github_connection_ids(_account_id(request))
+             if (user := storage.get_user(key)) and accounts.owns_github(_account_id(request), key)]
+
+
+def _set_active(request, response, user):
+    old = request.cookies.get(SESSION_COOKIE)
+    if old:
+        # Only remove the session when it belongs to the requesting account.
+        old_user = storage.get_session_user(old)
+        if old_user and accounts.owns_github(_account_id(request), old_user['id']):
+            storage.delete_session(old)
+    session_id = storage.create_session(user['id'], settings.session_ttl_days)
+    response.set_cookie(SESSION_COOKIE, session_id, max_age=settings.session_ttl_days * 86400,
+                        httponly=True, samesite="lax", secure=settings.session_cookie_secure)
+    return response
+
+
+def _hook_url(user_id):
+    # A separate URL per connection prevents GitHub's URL-based hook reuse
+    # from overwriting another connection's subscription.
+    key = hashlib.sha256(str(user_id).encode()).hexdigest()
+    return settings.public_base_url.rstrip('/') + '/api/github/webhook?connection=' + key
+
+
+async def _remove_hook(user, repo):
+    hook_id = repo.get('webhook_id')
+    if hook_id and not storage.has_other_hook_subscriber(user['id'], repo['full_name'], hook_id):
+        await gh.delete_webhook(user['access_token'], repo['full_name'], hook_id)
 
 
 def _github_http_error(exc: gh.GitHubError) -> HTTPException:
@@ -92,6 +149,17 @@ def _frontend_redirect(**params: str) -> RedirectResponse:
 # Background scan job
 # ---------------------------------------------------------------------------
 
+async def _scan_heartbeat(scan_id):
+    while True:
+        await asyncio.sleep(30)
+        try:
+            if not await asyncio.to_thread(storage.heartbeat_scan, scan_id):
+                return
+        except Exception:
+            # A transient database failure should not stop future heartbeats.
+            logging.warning('Scan heartbeat could not be updated')
+
+
 async def _run_repository_scan(
     scan_id: str,
     token: str,
@@ -101,7 +169,9 @@ async def _run_repository_scan(
     commit_sha: str | None,
 ) -> None:
     """Fetch the lockfile at an exact commit, scan it and store the result."""
-
+    if not await asyncio.to_thread(storage.heartbeat_scan, scan_id):
+        return
+    heartbeat = asyncio.create_task(_scan_heartbeat(scan_id))
     try:
         sha = commit_sha or await gh.get_branch_head_sha(
             token, full_name, branch
@@ -141,6 +211,10 @@ async def _run_repository_scan(
     except Exception:
         logging.exception("Repository scan %s failed", scan_id)
         storage.fail_scan(scan_id, "Internal scan error")
+    finally:
+        heartbeat.cancel()
+        with suppress(asyncio.CancelledError):
+            await heartbeat
 
 
 def _start_scan(
@@ -183,124 +257,104 @@ def _start_scan(
 @router.get("/status")
 async def github_status(request: Request):
     user = _optional_user(request)
-
+    connections = _connections(request)
     return {
         "configured": _is_configured(),
         "connected": user is not None,
-        "user": (
-            {
-                "login": user["login"],
-                "name": user["name"],
-                "avatar_url": user["avatar_url"],
-            }
-            if user
-            else None
-        ),
+        "user": _public_user(user) if user else None,
+        "connections": connections,
+        "active_connection_id": str(user['id']) if user else None,
         "webhook_ready": _webhook_ready(),
         "frontend_url": settings.frontend_url,
     }
 
 
+class ConnectionChoice(BaseModel):
+    connection_id: str = Field(min_length=1, max_length=200)
+
+
+@router.post("/connections/switch")
+async def switch_connection(body: ConnectionChoice, request: Request):
+    user = _owned_user(request, body.connection_id)
+    return _set_active(request, JSONResponse({"active_connection_id": str(user['id'])}), user)
+
+
 @router.get("/login")
-async def github_login(request: Request):
+async def github_login(request: Request, login: str | None = None):
     _require_configured()
-
-    state = secrets.token_urlsafe(24)
-
-    response = RedirectResponse(gh.build_authorize_url(state))
-    response.set_cookie(
-        STATE_COOKIE,
-        state + "." + accounts.digest(request.cookies[accounts.COOKIE]),
-        max_age=600,
-        httponly=True,
-        samesite="lax",
-        secure=settings.session_cookie_secure,
-    )
-    return response
+    account_id = _account_id(request)
+    if not accounts.allow_attempt('github-oauth:' + account_id, 20, 600):
+        raise HTTPException(429, 'Too many GitHub authorization attempts.')
+    login = (login or '').strip()
+    if len(login) > 254 or any(ord(c) < 32 for c in login):
+        raise HTTPException(400, 'Invalid GitHub login hint.')
+    state = secrets.token_urlsafe(32)
+    verifier = secrets.token_urlsafe(48)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b'=').decode()
+    get_db().github_oauth_states.insert_one({
+        '_id': accounts.digest(state), 'account_id': account_id,
+        'session_hash': accounts.digest(request.cookies[accounts.COOKIE]),
+        'verifier': verifier, 'expires': datetime.now(timezone.utc) + timedelta(minutes=10),
+    })
+    return RedirectResponse(gh.build_authorize_url(state, login or None, challenge))
 
 
 @router.get("/callback")
-async def github_callback(
-    request: Request,
-    code: str | None = None,
-    state: str | None = None,
-    error: str | None = None,
-):
+async def github_callback(request: Request, code: str | None = None,
+                          state: str | None = None, error: str | None = None):
     _require_configured()
-
-    if error:
-        return _frontend_redirect(github_error=f"GitHub denied access: {error}")
-
-    expected_state = request.cookies.get(STATE_COOKIE)
-
-    if (
-        not code
-        or not state
-        or not expected_state
-        or not secrets.compare_digest(state + "." + accounts.digest(request.cookies[accounts.COOKIE]), expected_state)
-    ):
-        return _frontend_redirect(
-            github_error="Invalid OAuth state. Please try connecting again."
-        )
-
+    account_id = _account_id(request)
+    if not state or len(state) > 128:
+        return _frontend_redirect(github_error='Invalid OAuth state. Try connecting again.')
+    pending = get_db().github_oauth_states.find_one_and_delete({
+        '_id': accounts.digest(state), 'account_id': account_id,
+        'session_hash': accounts.digest(request.cookies[accounts.COOKIE]),
+        'expires': {'$gt': datetime.now(timezone.utc)},
+    })
+    if not pending:
+        return _frontend_redirect(github_error='Invalid or expired OAuth state. Try connecting again.')
+    if error or not code:
+        return _frontend_redirect(github_error='GitHub authorization was cancelled or denied.')
     try:
-        token = await gh.exchange_code_for_token(code)
+        token = await gh.exchange_code_for_token(code, pending['verifier'])
         profile = await gh.get_authenticated_user(token)
-
     except gh.GitHubError as exc:
         return _frontend_redirect(github_error=exc.message)
-
-    account = request.state.account
-    if not accounts.link_github(account["id"], profile["id"]):
-        return _frontend_redirect(github_error="This GitHub identity is linked to another DepGuard account, or this account already has a different GitHub identity.")
-
-    storage.upsert_user(
-        user_id=profile["id"],
-        login=profile["login"],
-        name=profile.get("name"),
-        avatar_url=profile.get("avatar_url"),
-        access_token=token,
-    )
-
-    session_id = storage.create_session(
-        profile["id"], settings.session_ttl_days
-    )
-
-    response = _frontend_redirect(connected="1")
+    account = accounts.get_account(request.cookies.get(accounts.COOKIE))
+    if not account or account['id'] != account_id:
+        return _frontend_redirect(github_error='DepGuard session changed. Sign in again.')
+    owner_key = accounts.github_storage_id(account_id, profile['id'])
+    storage.upsert_user(owner_key, profile['login'], profile.get('name'), profile.get('avatar_url'), token)
+    response = _frontend_redirect(connected='1')
     response.delete_cookie(STATE_COOKIE)
-    response.set_cookie(
-        SESSION_COOKIE,
-        session_id,
-        max_age=settings.session_ttl_days * 24 * 3600,
-        httponly=True,
-        samesite="lax",
-        secure=settings.session_cookie_secure,
-    )
-    return response
+    return _set_active(request, response, storage.get_user(owner_key))
+
+
+@router.post("/connections/disconnect")
+async def disconnect_connection(body: ConnectionChoice, request: Request):
+    user = _owned_user(request, body.connection_id)
+    return await _disconnect(request, user)
 
 
 @router.post("/disconnect")
-async def github_disconnect(
-    request: Request,
-    user: dict = Depends(current_user),
-):
-    """Remove webhooks (best effort), forget the token and end the session."""
+async def github_disconnect(request: Request, user: dict = Depends(current_user)):
+    return await _disconnect(request, user)
 
-    for repo in storage.list_repositories(user["id"]):
-        if repo["auto_scan"] and repo["webhook_id"]:
+
+async def _disconnect(request, user):
+    active = _optional_user(request)
+    for repo in storage.list_repositories(user['id']):
+        if repo['auto_scan'] and repo['webhook_id']:
             try:
-                await gh.delete_webhook(
-                    user["access_token"], repo["full_name"], repo["webhook_id"]
-                )
+                await _remove_hook(user, repo)
             except gh.GitHubError:
-                logging.warning(
-                    "Could not delete webhook for %s", repo["full_name"]
-                )
-
-    storage.disconnect_user(user["id"])
-
-    response = JSONResponse({"disconnected": True})
-    response.delete_cookie(SESSION_COOKIE)
+                logging.warning('Could not remove webhook for %s', repo['full_name'])
+    # Local unlink only: revoking the GitHub app grant could break a second
+    # DepGuard workspace that independently uses the same GitHub identity.
+    storage.disconnect_user(user['id'])
+    response = JSONResponse({'disconnected': True})
+    if active and active['id'] == user['id']:
+        response.delete_cookie(SESSION_COOKIE)
     return response
 
 
@@ -356,9 +410,7 @@ async def untrack_repository(
 
     if repo["auto_scan"] and repo["webhook_id"]:
         try:
-            await gh.delete_webhook(
-                user["access_token"], full_name, repo["webhook_id"]
-            )
+            await _remove_hook(user, repo)
         except gh.GitHubError:
             logging.warning("Could not delete webhook for %s", full_name)
 
@@ -536,9 +588,7 @@ async def toggle_autoscan(
                     ),
                 )
 
-            hook_url = (
-                settings.public_base_url.rstrip("/") + "/api/github/webhook"
-            )
+            hook_url = _hook_url(user["id"])
 
             hook_id = await gh.create_or_update_push_webhook(
                 user["access_token"],
@@ -548,12 +598,15 @@ async def toggle_autoscan(
             )
 
             storage.set_auto_scan(user["id"], full_name, True, hook_id)
+            if repo.get('webhook_id') and repo['webhook_id'] != hook_id:
+                try:
+                    await _remove_hook(user, repo)
+                except gh.GitHubError:
+                    logging.warning('Could not remove obsolete webhook for %s', full_name)
 
         else:
             if repo["webhook_id"]:
-                await gh.delete_webhook(
-                    user["access_token"], full_name, repo["webhook_id"]
-                )
+                await _remove_hook(user, repo)
 
             storage.set_auto_scan(user["id"], full_name, False, None)
 
@@ -602,6 +655,14 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
     started = 0
 
     for repo in storage.find_auto_scan_repositories(full_name):
+        # New hooks are connection-specific. Legacy shared URLs can still
+        # fan out to all records that actually reference that hook ID.
+        hook_id = request.headers.get('X-GitHub-Hook-ID')
+        if not hook_id or str(repo.get('webhook_id')) != hook_id:
+            continue
+        connection = request.query_params.get('connection')
+        if connection and connection != hashlib.sha256(str(repo['user_id']).encode()).hexdigest():
+            continue
 
         if ref != f"refs/heads/{repo['branch']}":
             continue

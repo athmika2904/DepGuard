@@ -1,3 +1,5 @@
+import asyncio
+from contextlib import suppress
 import json
 import logging
 import pathlib
@@ -8,7 +10,8 @@ import uvicorn
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
+from .spa import SPAStaticFiles
+from .config import settings
 
 from .models.scan_result import ScanResultModel
 
@@ -23,18 +26,35 @@ from .services.scan_service import (
 )
 
 
+async def _recover_expired_scans():
+    while True:
+        await asyncio.sleep(60)
+        try:
+            count = await asyncio.to_thread(storage.fail_interrupted_scans)
+            if count:
+                logging.warning('Recovered %d expired scan lease(s)', count)
+        except Exception:
+            logging.warning('Scan lease recovery temporarily unavailable')
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Scans that were still "running" when the server stopped can never finish.
-    init_db()
-    interrupted = storage.fail_interrupted_scans()
-
-    if interrupted:
-        logging.warning("Marked %d interrupted scan(s) as failed", interrupted)
-
+    recovery = None
     try:
+        init_db()
+        migrated = storage.migrate_github_tokens()
+        if migrated:
+            logging.info('Encrypted %d legacy GitHub credential(s)', migrated)
+        interrupted = storage.fail_interrupted_scans()
+        if interrupted:
+            logging.warning('Recovered %d expired scan lease(s)', interrupted)
+        recovery = asyncio.create_task(_recover_expired_scans())
         yield
     finally:
+        if recovery is not None:
+            recovery.cancel()
+            with suppress(asyncio.CancelledError):
+                await recovery
         close_db()
 
 
@@ -50,10 +70,9 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://localhost:5173",
-        "http://127.0.0.1:5173",
-    ],
+    allow_origins=sorted({settings.frontend_url.rstrip('/')} | (
+        {'http://localhost:5173', 'http://127.0.0.1:5173'}
+        if not settings.session_cookie_secure else set())),
     allow_credentials=True,
     allow_methods=[
         "GET",
@@ -196,7 +215,7 @@ if static_path.is_dir():
 
     app.mount(
         "/",
-        StaticFiles(
+        SPAStaticFiles(
             directory=str(static_path),
             html=True,
         ),

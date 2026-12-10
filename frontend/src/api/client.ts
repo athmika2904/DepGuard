@@ -32,9 +32,27 @@ export async function uploadLockfile(file: File): Promise<ScanResult> {
 // ---------------------------------------------------------------------------
 
 export const GITHUB_LOGIN_URL = "/api/github/login";
+let selectedConnection: string | null = null;
+// Pin requests to this tab's selected identity, not a mutable browser cookie.
+api.interceptors.request.use(config => {
+  if (config.url?.startsWith("/github/") && selectedConnection) {
+    config.headers.set("X-DepGuard-GitHub-Connection", selectedConnection);
+  }
+  return config;
+});
+export function githubLoginUrl(login: string): string {
+  return GITHUB_LOGIN_URL + (login.trim() ? "?" + new URLSearchParams({login: login.trim()}) : "");
+}
+export async function switchGitHubConnection(connectionId: string): Promise<void> {
+  await api.post("/github/connections/switch", {connection_id: connectionId});
+}
+export async function disconnectGitHubConnection(connectionId: string): Promise<void> {
+  await api.post("/github/connections/disconnect", {connection_id: connectionId});
+}
 
 export async function getGitHubStatus(): Promise<GitHubStatus> {
   const response = await api.get<GitHubStatus>("/github/status");
+  selectedConnection = response.data.active_connection_id;
   return response.data;
 }
 

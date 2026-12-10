@@ -16,10 +16,20 @@ class Settings(BaseSettings):
     # Reserved for later phases
     mongodb_uri: str | None = None
     mongodb_database: str = "depguard"
+    # Server-side mail credentials. Never expose these to the frontend.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_username: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None
+    smtp_use_ssl: bool = False
+
     github_app_id: str | None = None
     github_private_key_path: str | None = None
 
     # ---- GitHub OAuth App (Phase 2) -------------------------------------
+    # Fernet key, generated once and kept outside source control.
+    github_token_encryption_key: str | None = None
     github_client_id: str | None = None
     github_client_secret: str | None = None
 
@@ -55,4 +65,7 @@ class Settings(BaseSettings):
 
 
 settings = Settings()
+
+
+
 

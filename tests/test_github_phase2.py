@@ -17,7 +17,10 @@ from fastapi.testclient import TestClient
 from app.config import settings
 from app.main import app
 from app.services import github_client as gh
-from app.services import storage
+from app.services import storage, account_service as accounts, mongo_db
+from cryptography.fernet import Fernet
+import os
+import uuid
 
 WEBHOOK_SECRET = "test-secret"
 LOCKFILE = {
@@ -29,7 +32,16 @@ LOCKFILE = {
 
 @pytest.fixture()
 def client(monkeypatch):
-    storage.init_db(":memory:")
+    uri = os.environ.get('MONGODB_TEST_URI')
+    if not uri:
+        pytest.skip('Set MONGODB_TEST_URI to a disposable MongoDB deployment.')
+    mongo_db.close_db()
+    monkeypatch.setattr(settings, 'mongodb_uri', uri)
+    monkeypatch.setattr(settings, 'mongodb_database', 'depguard_test_' + uuid.uuid4().hex)
+    monkeypatch.setattr(settings, 'github_token_encryption_key', Fernet.generate_key().decode())
+    monkeypatch.setattr(settings, 'session_cookie_secure', False)
+    monkeypatch.setattr(settings, 'frontend_url', 'http://localhost:5173')
+    db = mongo_db.init_db()
 
     monkeypatch.setattr(settings, "github_client_id", "id")
     monkeypatch.setattr(settings, "github_client_secret", "secret")
@@ -64,23 +76,33 @@ def client(monkeypatch):
     monkeypatch.setattr(gh, "fetch_lockfile", fake_fetch)
     monkeypatch.setattr("app.routers.github.run_scan", fake_run_scan)
 
-    return TestClient(app)
+    try:
+        yield TestClient(app, headers={'Origin':'http://localhost:5173'})
+    finally:
+        db.client.drop_database(db.name)
+        mongo_db.close_db()
 
 
 def login(client, user_id=1, login_name="alice"):
-    storage.upsert_user(user_id, login_name, None, None, "token")
-    session_id = storage.create_session(user_id, 1)
-    client.cookies.set("depguard_session", session_id)
+    email = f'{login_name}@example.com'
+    existing = accounts.find_email(email)
+    user = {'id': existing['_id']} if existing else accounts.register(login_name, email, 'a-long-test-password')
+    connection = accounts.github_storage_id(user['id'], user_id)
+    storage.upsert_user(connection, login_name, None, None, 'token')
+    client.cookies.set(accounts.COOKIE, accounts.create_session(user['id'], 0))
+    client.cookies.set('depguard_session', storage.create_session(connection, 1))
+    client.headers['X-DepGuard-GitHub-Connection'] = str(connection)
+    return connection
 
 
 def signed(body: bytes) -> dict:
     digest = hmac.new(WEBHOOK_SECRET.encode(), body, hashlib.sha256).hexdigest()
-    return {"X-Hub-Signature-256": f"sha256={digest}", "X-GitHub-Event": "push"}
+    return {"X-Hub-Signature-256": f"sha256={digest}", "X-GitHub-Event": "push", "X-GitHub-Hook-ID": "99"}
 
 
 def test_requires_login(client):
     assert client.get("/api/github/repositories").status_code == 401
-    assert client.get("/api/github/status").json()["connected"] is False
+    assert client.get("/api/github/status").status_code == 401
 
 
 def test_scan_repository_end_to_end(client):
@@ -134,9 +156,9 @@ def test_webhook_rejects_bad_signature(client):
 
 
 def test_webhook_triggers_scan_only_when_lockfile_changes(client):
-    login(client)
+    connection = login(client)
     client.post("/api/github/scan", json={"full_name": "alice/app"})
-    storage.set_auto_scan(1, "alice/app", True, 99)
+    storage.set_auto_scan(connection, "alice/app", True, 99)
 
     def push(modified, after):
         body = json.dumps(

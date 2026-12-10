@@ -31,8 +31,9 @@ import {
 
 import { ScanResultContext } from "../App";
 import {
-  GITHUB_LOGIN_URL,
-  disconnectGitHub,
+  githubLoginUrl,
+  switchGitHubConnection,
+  disconnectGitHubConnection,
   discoverRepoLockfiles,
   extractApiError,
   getGitHubStatus,
@@ -130,6 +131,9 @@ const GitHubPage: React.FC = () => {
   const [statusLoading, setStatusLoading] = useState(true);
   const [notice, setNotice] = useState<Notice>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [loginHint, setLoginHint] = useState("");
+  const [accountAction, setAccountAction] = useState(false);
+
 
   const [repos, setRepos] = useState<TrackedRepository[]>([]);
   const [selectedRepo, setSelectedRepo] = useState<string | null>(null);
@@ -319,7 +323,7 @@ const GitHubPage: React.FC = () => {
       const data = await getRepoScanResult(scanId);
       setResult(data);
       const scan = scans.find(item => item.id === scanId) ?? repos.map(repo => repo.last_completed_scan).find(item => item?.id === scanId);
-      if (scan) addHistory(snapshot(data, scan.id, `${scan.full_name} · ${scopeLabel(scan.lockfile_path)}`, `github:${scan.full_name}:${scan.branch}:${scan.lockfile_path}`, scan.finished_at ?? scan.started_at));
+      if (scan) addHistory(snapshot(data, scan.id, `${scan.full_name} · ${scopeLabel(scan.lockfile_path)}`, `github:${status?.active_connection_id}:${scan.full_name}:${scan.branch}:${scan.lockfile_path}`, scan.finished_at ?? scan.started_at));
       navigate("/dashboard");
     });
 
@@ -328,7 +332,7 @@ const GitHubPage: React.FC = () => {
     const records = (await listRepoScans(selectedRepo)).filter(s => s.status === "complete" || s.status === "partial").sort((a,b) => b.started_at.localeCompare(a.started_at)).slice(0,20);
     for (const scan of records) {
       const data = await getRepoScanResult(scan.id);
-      addHistory(snapshot(data, scan.id, `${scan.full_name} · ${scopeLabel(scan.lockfile_path)}`, `github:${scan.full_name}:${scan.branch}:${scan.lockfile_path}`, scan.finished_at ?? scan.started_at));
+      addHistory(snapshot(data, scan.id, `${scan.full_name} · ${scopeLabel(scan.lockfile_path)}`, `github:${status?.active_connection_id}:${scan.full_name}:${scan.branch}:${scan.lockfile_path}`, scan.finished_at ?? scan.started_at));
     }
     navigate("/history");
   });
@@ -361,23 +365,45 @@ const GitHubPage: React.FC = () => {
     });
   };
 
-  const handleDisconnect = () => {
-    if (
-      !window.confirm(
-        "Disconnect GitHub? Automatic-rescan webhooks will be removed."
-      )
-    )
-      return;
-
-    run("disconnect", async () => {
-      await disconnectGitHub();
-      setStatus(await getGitHubStatus());
-      setRepos([]);
-      setScans([]);
-      setSelectedRepo(null);
-      setOptions(null);
-    });
+  // Reload after a connection change: discard stale repository selections,
+  // in-flight UI responses and all account-specific page state.
+  const changeConnection = async (id: string, disconnect = false) => {
+    if (accountAction || busy) return;
+    if (disconnect && !window.confirm("Disconnect this GitHub identity? Its saved scans are retained; automatic rescans for this connection are disabled.")) return;
+    setAccountAction(true);
+    try {
+      if (disconnect) await disconnectGitHubConnection(id);
+      else await switchGitHubConnection(id);
+      window.location.assign("/github");
+    } catch (err) {
+      setNotice({kind: "error", text: extractApiError(err, "Could not change GitHub connection.")});
+      setAccountAction(false);
+    }
   };
+
+  const accountPanel = (
+    <section className="panel p-6 space-y-4">
+      <div className="flex items-center gap-3">
+        <Github size={24} className="text-violet-300" />
+        <div><h2 className="font-bold text-white">GitHub accounts</h2>
+        <p className="text-sm text-slate-400">Connect, switch or disconnect identities independently.</p></div>
+      </div>
+      {(status?.connections ?? []).map(connection => (
+        <div key={connection.connection_id} className="flex flex-wrap items-center gap-3 rounded-xl border border-white/10 p-3">
+          {connection.avatar_url && <img src={connection.avatar_url} alt="" className="h-10 w-10 rounded-full"/>}
+          <div className="flex-1 min-w-0"><p className="font-semibold text-white">@{connection.login}</p><p className="text-xs text-slate-400">{connection.name ?? "GitHub account"}</p></div>
+          {status?.active_connection_id === connection.connection_id ? <span className="text-emerald-300 text-sm">Active</span> :
+            <button type="button" className="button-secondary" disabled={accountAction || !!busy} onClick={() => void changeConnection(connection.connection_id)}>Switch</button>}
+          <button type="button" className="button-secondary" disabled={accountAction || !!busy} onClick={() => void changeConnection(connection.connection_id, true)}><Link2Off size={15}/> Disconnect</button>
+        </div>
+      ))}
+      {status?.configured && <div className="flex flex-wrap items-center gap-3">
+        <input className="input-dark flex-1 min-w-[220px]" value={loginHint} onChange={e => setLoginHint(e.target.value)} placeholder="GitHub username or email (optional)" maxLength={254} aria-label="Optional GitHub login hint" />
+        <button type="button" className="button-primary" disabled={accountAction || !!busy} onClick={() => window.location.assign(githubLoginUrl(loginHint))}><Github size={17}/> Connect / reauthorize account</button>
+      </div>}
+      <p className="text-xs text-slate-500">GitHub verifies your identity on its own website. The selected login is only a hint; DepGuard never collects GitHub passwords or authentication codes.</p>
+    </section>
+  );
 
   // ---- Derived values -----------------------------------------------------
 
@@ -444,6 +470,7 @@ const GitHubPage: React.FC = () => {
         </div>
 
         {noticeBox}
+        {accountPanel}
 
         <section className="panel relative max-w-3xl overflow-hidden p-8">
           <div className="absolute -right-16 -top-16 h-56 w-56 rounded-full bg-violet-500/10 blur-3xl" />
@@ -479,9 +506,7 @@ GITHUB_CLIENT_SECRET=your_client_secret`}
                   and scans it with the existing scanner. Your files are
                   never modified.
                 </p>
-                <a href={GITHUB_LOGIN_URL} className="button-primary mt-6">
-                  <Github size={17} /> Connect GitHub
-                </a>
+                <p className="mt-4 text-sm text-slate-400">Use the account manager above to connect or select a saved account.</p>
               </>
             )}
           </div>
@@ -518,17 +543,12 @@ GITHUB_CLIENT_SECRET=your_client_secret`}
             <p className="font-semibold text-white">{status.user?.login}</p>
             <p className="text-xs text-slate-500">Connected</p>
           </div>
-          <button
-            onClick={handleDisconnect}
-            disabled={busy === "disconnect"}
-            className="button-secondary ml-2 !px-3 !py-2 text-xs"
-          >
-            <Link2Off size={14} /> Disconnect
-          </button>
+
         </div>
       </div>
 
       {noticeBox}
+      {accountPanel}
 
       {/* Totals */}
       <section className="grid grid-cols-2 gap-4 xl:grid-cols-4">

@@ -201,10 +201,16 @@ export interface GitHubUser {
   avatar_url?: string | null;
 }
 
+export interface GitHubConnection extends GitHubUser {
+  connection_id: string;
+}
+
 export interface GitHubStatus {
   configured: boolean;
   connected: boolean;
-  user: GitHubUser | null;
+  user: GitHubConnection | null;
+  connections: GitHubConnection[];
+  active_connection_id: string | null;
   webhook_ready: boolean;
 }
 

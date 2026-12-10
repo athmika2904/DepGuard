@@ -10,12 +10,20 @@ sys.path.insert(
 )
 
 import networkx as nx
+import pytest
+from app.services import account_service as accounts
 from fastapi.testclient import TestClient
 
 from app.main import app
 
 
-client = TestClient(app)
+client = TestClient(app, headers={'Origin': 'http://localhost:5173'})
+
+
+@pytest.fixture(autouse=True)
+def authenticated_account(monkeypatch):
+    monkeypatch.setattr(accounts, 'get_account', lambda token: {'id': 'test-account', 'email': 'test@example.com', 'name': 'Test'})
+
 
 
 def valid_lockfile():
@@ -154,5 +162,8 @@ def test_scan_success(monkeypatch):
 
     assert "nodes" in body["graph"]
     assert "edges" in body["graph"]
+
+
+
 
 
