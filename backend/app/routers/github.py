@@ -24,7 +24,7 @@ from pydantic import BaseModel, Field
 
 from ..config import settings
 from ..services import github_client as gh
-from ..services import storage, account_service as accounts
+from ..services import storage, workspace, account_service as accounts
 from ..services.repository_scan import PREFIX, classify, policy_mode, select_paths, scan_projects
 from ..services.phase3 import run_scan
 from ..services.scan_service import (
@@ -550,6 +550,21 @@ async def scan_result(scan_id: str, user: dict = Depends(current_user)):
         )
 
     return JSONResponse(result)
+
+
+@router.post("/scans/{scan_id}/open")
+async def open_scan(scan_id: str, request: Request, user: dict = Depends(current_user)):
+    """Select a stored GitHub scan as the current account's active result."""
+    scan = await asyncio.to_thread(storage.get_scan, user["id"], scan_id)
+    result = await asyncio.to_thread(storage.get_scan_result, user["id"], scan_id)
+    if not scan or result is None:
+        raise HTTPException(404, "No stored result for this scan.")
+    project = f'github:{user["id"]}:{scan["full_name"]}:{scan["branch"]}:{scan["lockfile_path"]}'
+    entry = workspace.make_entry(result, f'{scan["full_name"]} · {scan["lockfile_path"]}',
+                                 project, scan_id, scan.get("finished_at") or scan["started_at"])
+    result["workspace_id"] = entry["id"]
+    await asyncio.to_thread(workspace.remember, _account_id(request), result, entry)
+    return JSONResponse({**result, "workspace_entry": entry})
 
 
 # ---------------------------------------------------------------------------

@@ -13,10 +13,12 @@ const api = axios.create({
   timeout: 120000
 });
 
-export async function uploadLockfile(file: File): Promise<ScanResult> {
+export async function uploadLockfile(file: File, project = "", remember = true): Promise<ScanResult> {
   const formData = new FormData();
 
   formData.append("lockfile", file);
+  formData.append("project", project);
+  formData.append("remember", String(remember));
 
   const response = await api.post<ScanResult>(
     "/scan",
@@ -133,6 +135,13 @@ export default api;
 
 export async function discoverRepoLockfiles(fullName: string, branch: string): Promise<{commit_sha: string; lockfiles: {path: string; kind: "frontend" | "backend" | "other"}[]}> {
   const response = await api.get("/github/lockfiles", {params: {full_name: fullName, branch}});
+  return response.data;
+}
+
+
+
+export async function openRepoScanResult(scanId: string): Promise<ScanResult> {
+  const response = await api.post<ScanResult>(`/github/scans/${scanId}/open`);
   return response.data;
 }
 

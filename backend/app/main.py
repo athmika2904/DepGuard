@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import uvicorn
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from .spa import SPAStaticFiles
@@ -16,7 +16,7 @@ from .config import settings
 from .models.scan_result import ScanResultModel
 
 from .routers import github as github_router
-from .services import storage
+from .services import storage, workspace
 from .services.mongo_db import init_db, close_db
 from .services.phase3 import run_scan
 from .services.scan_service import (
@@ -114,7 +114,10 @@ async def health_check():
     response_model=ScanResultModel,
 )
 async def scan_endpoint(
+    request: Request,
     lockfile: UploadFile = File(...),
+    remember: bool = Form(True),
+    project: str = Form("", max_length=512),
 ):
 
     total_size = 0
@@ -182,6 +185,14 @@ async def scan_endpoint(
                 detail=exc.detail,
             ) from exc
 
+        if remember:
+            root = data.get("packages", {}).get("", {})
+            detected = root.get("name") or data.get("name")
+            label = project.strip() or (detected.strip() if isinstance(detected, str) else "")
+            entry = workspace.make_entry(payload, lockfile.filename or "package-lock.json", label)
+            payload["workspace_id"] = entry["id"]
+            await asyncio.to_thread(workspace.remember, request.state.account["id"], payload, entry)
+            payload["workspace_entry"] = entry
         return JSONResponse(content=payload)
 
     finally:

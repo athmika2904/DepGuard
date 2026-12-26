@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { ShieldCheck, LockKeyhole, Eye, EyeOff } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
-import type { ScanHistoryEntry } from '../types';
+import { clearResearchDrafts } from '../research/sessionDraft.ts';
+import type { ScanHistoryEntry, ScanResult } from '../types';
 
 export interface Account { id: string; name: string; email: string }
 export async function authRequest<T>(path: string, body?: unknown): Promise<T> {
@@ -15,11 +16,12 @@ export async function authRequest<T>(path: string, body?: unknown): Promise<T> {
   }
   return response.json();
 }
-interface Props { children: (user:Account, history:ScanHistoryEntry[], logout:()=>Promise<void>)=>React.ReactNode }
+interface Props { children: (user:Account, history:ScanHistoryEntry[], result:ScanResult|null, logout:()=>Promise<void>)=>React.ReactNode }
 export default function AuthGate({children}:Props) {
   const navigate=useNavigate();
   const [user,setUser]=useState<Account|null>(null);
   const [history,setHistory]=useState<ScanHistoryEntry[]>([]);
+  const [result,setResult]=useState<ScanResult|null>(null);
   const [loading,setLoading]=useState(true);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
@@ -47,17 +49,17 @@ export default function AuthGate({children}:Props) {
   const [email,setEmail]=useState('');
   const [password,setPassword]=useState('');
   async function load(account:Account) {
-    const entries=await authRequest<ScanHistoryEntry[]>('history?account_id='+encodeURIComponent(account.id));
-    setHistory(entries); setUser(account);
+    const [entries, saved]=await Promise.all([authRequest<ScanHistoryEntry[]>('history?account_id='+encodeURIComponent(account.id)),authRequest<ScanResult|null>('workspace')]);
+    setHistory(entries); setResult(saved); setUser(account);
   }
   useEffect(()=>{
     let active=true;
     (async()=>{
       try {
         const account=await authRequest<Account>('me');
-        const entries=await authRequest<ScanHistoryEntry[]>('history?account_id='+encodeURIComponent(account.id));
-        if(active){setHistory(entries);setUser(account);}
-      } catch(e){if(active && (e as {status?:number}).status!==401)setError('Unable to load your account. Check that the backend is running.');}
+        const [entries,saved]=await Promise.all([authRequest<ScanHistoryEntry[]>('history?account_id='+encodeURIComponent(account.id)),authRequest<ScanResult|null>('workspace')]);
+        if(active){setHistory(entries);setResult(saved);setUser(account);}
+      } catch(e){if(active){if((e as {status?:number}).status===401)clearResearchDrafts();else setError('Unable to load your account. Check that the backend is running.');}}
       finally{if(active)setLoading(false);}
     })();
     return ()=>{active=false;};
@@ -66,8 +68,8 @@ export default function AuthGate({children}:Props) {
     if(!user)return;
     let active=true;
     const verify=async()=>{
-      try{const current=await authRequest<Account>('me');if(active && current.id!==user.id){setUser(null);setHistory([]);setError('Account changed. Sign in again.');}}
-      catch(e){if(active && (e as {status?:number}).status===401){setUser(null);setHistory([]);setError('Session expired. Sign in again.');}}
+      try{const current=await authRequest<Account>('me');if(active && current.id!==user.id){clearResearchDrafts();setUser(null);setHistory([]);setResult(null);setError('Account changed. Sign in again.');}}
+      catch(e){if(active && (e as {status?:number}).status===401){clearResearchDrafts();setUser(null);setHistory([]);setResult(null);setError('Session expired. Sign in again.');}}
     };
     const timer=window.setInterval(verify,30000);
     window.addEventListener('focus',verify);
@@ -96,10 +98,10 @@ export default function AuthGate({children}:Props) {
   }
   async function logout(){
     try{await authRequest('logout',{});}catch(e){if((e as {status?:number}).status!==401)throw e;}
-    setUser(null);setHistory([]);setPassword('');setError('');navigate('/login',{replace:true});
+    clearResearchDrafts();setUser(null);setHistory([]);setResult(null);setPassword('');setError('');navigate('/login',{replace:true});
   }
   if(loading)return <div className="min-h-screen grid place-items-center bg-[#090e1b] text-slate-300">Checking secure session…</div>;
-  if(user)return <>{children(user,history,logout)}</>;
+  if(user)return <>{children(user,history,result,logout)}</>;
   return <div className="min-h-screen flex items-center justify-center bg-[#090e1b] px-5 py-10 text-white" style={{backgroundImage:'radial-gradient(ellipse at 20% 10%,#312e8155,transparent 55%),radial-gradient(ellipse at 90% 80%,#0891b233,transparent 50%)'}}>
     <div className="w-full max-w-md rounded-3xl border border-white/10 bg-[#101827]/90 p-8 shadow-2xl">
       <div className="mb-8"><div className="mb-5 inline-flex rounded-2xl bg-gradient-to-br from-violet-500 to-cyan-500 p-4"><ShieldCheck size={30}/></div><p className="text-xs tracking-[.22em] text-cyan-300">SOFTWARE SUPPLY CHAIN SECURITY</p><h1 className="mt-3 text-3xl font-bold">DepGuard<span className="text-violet-400">.</span></h1><p className="mt-2 text-slate-400">{register?'Create and verify your security workspace':recovery?'Recover your account':verification?'Verify your existing email':'Sign in to your security workspace'}</p></div>
@@ -127,3 +129,4 @@ export default function AuthGate({children}:Props) {
     </div>
   </div>;
 }
+

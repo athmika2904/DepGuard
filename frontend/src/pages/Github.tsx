@@ -38,6 +38,7 @@ import {
   extractApiError,
   getGitHubStatus,
   getRepoScanResult,
+  openRepoScanResult,
   listAccessibleRepos,
   listRepoScans,
   listTrackedRepositories,
@@ -123,7 +124,7 @@ const Stat: React.FC<{
 // ---------------------------------------------------------------------------
 
 const GitHubPage: React.FC = () => {
-  const { setResult, addHistory } = useContext(ScanResultContext);
+  const { setResult, addHistory, recordSavedHistory } = useContext(ScanResultContext);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -320,10 +321,9 @@ const GitHubPage: React.FC = () => {
 
   const handleViewResults = (scanId: string) =>
     run(`view:${scanId}`, async () => {
-      const data = await getRepoScanResult(scanId);
+      const data = await openRepoScanResult(scanId);
       setResult(data);
-      const scan = scans.find(item => item.id === scanId) ?? repos.map(repo => repo.last_completed_scan).find(item => item?.id === scanId);
-      if (scan) addHistory(snapshot(data, scan.id, `${scan.full_name} · ${scopeLabel(scan.lockfile_path)}`, `github:${status?.active_connection_id}:${scan.full_name}:${scan.branch}:${scan.lockfile_path}`, scan.finished_at ?? scan.started_at));
+      if (data.workspace_entry) recordSavedHistory(data.workspace_entry);
       navigate("/dashboard");
     });
 

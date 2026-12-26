@@ -17,19 +17,23 @@ import AuthGate, { authRequest, type Account } from "./components/AuthGate.tsx";
 import { Bell, ShieldCheck } from "lucide-react";
 
 interface ScanContextType {
+  accountId: string;
   result: ScanResult | null;
   setResult: React.Dispatch<React.SetStateAction<ScanResult | null>>;
   history: ScanHistoryEntry[];
   addHistory: (entry: ScanHistoryEntry) => void;
+  recordSavedHistory: (entry: ScanHistoryEntry) => void;
   clearHistory: () => void;
   renameHistory: (id: string, project: string) => void;
 }
 
 export const ScanResultContext = createContext<ScanContextType>({
+  accountId: "",
   result: null,
   setResult: () => {},
   history: [],
   addHistory: () => {},
+  recordSavedHistory: () => {},
   clearHistory: () => {},
   renameHistory: () => {},
 });
@@ -46,10 +50,10 @@ const pageNames: Record<string, string> = {
   "/github": "GitHub Repositories",
 };
 
-const Workspace: React.FC<{user:Account; initialHistory:ScanHistoryEntry[]; logout:()=>Promise<void>}> = ({user, initialHistory, logout}) => {
+const Workspace: React.FC<{user:Account; initialHistory:ScanHistoryEntry[]; initialResult:ScanResult|null; logout:()=>Promise<void>}> = ({user, initialHistory, initialResult, logout}) => {
   const location = useLocation();
 
-  const [scanResult, setScanResult] = useState<ScanResult | null>(null);
+  const [scanResult, setScanResult] = useState<ScanResult | null>(initialResult);
 
   const [history, setHistory] = useState<ScanHistoryEntry[]>(initialHistory);
   const [saveError, setSaveError] = useState("");
@@ -65,16 +69,23 @@ const Workspace: React.FC<{user:Account; initialHistory:ScanHistoryEntry[]; logo
     persist([entry, ...latest.current.filter(item => item.id !== entry.id)].sort((a,b) => b.scanned_at.localeCompare(a.scanned_at)).slice(0, 20));
   };
 
+  const recordSavedHistory = (entry: ScanHistoryEntry) => {
+    const next = [entry, ...latest.current.filter(h => h.id !== entry.id)].slice(0, 20);
+    latest.current = next; setHistory(next);
+  };
+
   const clearHistory = () => persist([]);
   const renameHistory = (id: string, project: string) => persist(latest.current.map(h => h.id === id ? {...h, project: project.trim()} : h));
 
   return (
     <ScanResultContext.Provider
       value={{
+        accountId: user.id,
         result: scanResult,
         setResult: setScanResult,
         history,
         addHistory,
+        recordSavedHistory,
         clearHistory,
         renameHistory,
       }}
@@ -136,9 +147,24 @@ const Workspace: React.FC<{user:Account; initialHistory:ScanHistoryEntry[]; logo
   );
 };
 
-const App: React.FC = () => <AuthGate>{(user,history,logout)=><Workspace key={user.id} user={user} initialHistory={history} logout={logout}/>}</AuthGate>;
+const App: React.FC = () => <AuthGate>{(user,history,result,logout)=><Workspace key={user.id} user={user} initialHistory={history} initialResult={result} logout={logout}/>}</AuthGate>;
 
 export default App;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

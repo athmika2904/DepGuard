@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from ..config import settings
-from ..services import account_service as accounts, storage, mail_service
+from ..services import account_service as accounts, storage, mail_service, workspace
 
 router = APIRouter(prefix='/api/auth', tags=['accounts'])
 PUBLIC = {'/api/auth/login', '/api/auth/register', '/api/auth/send-code', '/api/auth/verify-existing', '/api/auth/reset-password', '/api/github/webhook'}
@@ -194,5 +194,11 @@ def update_history(data: HistoryUpdate,request: Request):
             raise HTTPException(422,'Invalid history entry.')
     accounts.save_history(data.account_id,data.entries)
     return {'ok':True}
+
+
+
+@router.get('/workspace')
+def restore_workspace(request: Request):
+    return JSONResponse(workspace.restore(account(request)['id']))
 
 

@@ -22,6 +22,7 @@ client = TestClient(app, headers={'Origin': 'http://localhost:5173'})
 
 @pytest.fixture(autouse=True)
 def authenticated_account(monkeypatch):
+    monkeypatch.setattr("app.main.workspace.remember", lambda *args: None)
     monkeypatch.setattr(accounts, 'get_account', lambda token: {'id': 'test-account', 'email': 'test@example.com', 'name': 'Test'})
 
 
@@ -162,6 +163,11 @@ def test_scan_success(monkeypatch):
 
     assert "nodes" in body["graph"]
     assert "edges" in body["graph"]
+
+
+
+
+
 
 
 

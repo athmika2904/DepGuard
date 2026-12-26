@@ -156,6 +156,8 @@ export interface RemediationLeverage {
 }
 
 export interface ScanResult {
+  workspace_entry?: ScanHistoryEntry;
+  workspace_id?: string;
   scan_mode?: ScanMode;
   repository_duration_ms?: number;
   lockfile_paths?: string[];

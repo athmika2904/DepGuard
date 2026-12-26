@@ -1,25 +1,26 @@
 import {useState, useMemo} from 'react';
+import {useDraftState} from '../research/sessionDraft.ts';
 import type {ScanResult} from '../types';
 import {findings, sourceUsage, candidates, evaluate, type Ranking, type Manifest} from '../research/phase4';
 import {BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer} from 'recharts';
 const panel='rounded-2xl border border-slate-700 bg-slate-900/70 p-5';
 const button='rounded-lg bg-violet-600 px-4 py-2 text-white disabled:opacity-40';
 function save(name:string,data:unknown){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
-export default function ResearchEnhancement({scan,rankings}:{scan:ScanResult;rankings:Ranking[]}){
+export default function ResearchEnhancement({scan,rankings,draftKey}:{scan:ScanResult;rankings:Ranking[];draftKey:string}){
  const scopes=scan.lockfile_paths?.length?scan.lockfile_paths:[''];
- const [scope,setScope]=useState(scopes[0]);
- const [confirmed,setConfirmed]=useState(false);
- const [usage,setUsage]=useState<Awaited<ReturnType<typeof sourceUsage>>|null>(null);
- const [manifest,setManifest]=useState<Manifest|null>(null);
- const [manifestName,setManifestName]=useState('');
- const [labels,setLabels]=useState<Record<string,boolean>|null>(null);
- const [k,setK]=useState(10);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
+ const [scope,setScope]=useDraftState(draftKey,'scope',scopes[0]);
+ const [confirmed,setConfirmed]=useDraftState(draftKey,'confirmed',false);
+ const [usage,setUsage]=useDraftState<Awaited<ReturnType<typeof sourceUsage>>|null>(draftKey,'usage',null);
+ const [manifest,setManifest]=useDraftState<Manifest|null>(draftKey,'manifest',null);
+ const [manifestName,setManifestName]=useDraftState(draftKey,'manifestName','');
+ const [labels,setLabels]=useDraftState<Record<string,boolean>|null>(draftKey,'labels',null);
+ const [k,setK]=useDraftState(draftKey,'k',10);const [busy,setBusy]=useState(false);const [error,setError]=useState('');
  const rows=useMemo(()=>findings(scan,scope),[scan,scope]);
  const packages=[...new Set(rows.map(({v})=>v.package_name))].sort();
  const evaluation=useMemo(()=>evaluate(rankings,k,labels),[rankings,k,labels]);
  const selectScope=(s:string)=>{setScope(s);setConfirmed(false);setUsage(null);setManifest(null);setManifestName('');setError('');};
  async function readSources(files:File[]){setBusy(true);setError('');setUsage(null);try{if(files.length>1000||files.reduce((n,f)=>n+f.size,0)>30*1024*1024)throw Error('Select at most 1000 source files and 30 MB total.');setUsage(await sourceUsage(files));}catch(e){setError(String(e));}finally{setBusy(false);}}
- async function readManifest(file:File){setBusy(true);setManifest(null);setManifestName('');setError('');try{if(file.size>1024*1024)throw Error('Manifest too large.');const data=JSON.parse(await file.text());if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Expected a package.json object.');setManifest(data);setManifestName(file.name);}catch(e){setError(String(e));}finally{setBusy(false);}} 
+ async function readManifest(file:File){setBusy(true);setManifest(null);setManifestName('');setError('');try{if(file.size>1024*1024)throw Error('Manifest too large.');const data=JSON.parse(await file.text());if(!data||typeof data!=='object'||Array.isArray(data))throw Error('Expected a package.json object.');setManifest(Object.fromEntries(['dependencies','devDependencies','optionalDependencies','peerDependencies'].filter(k=>data[k]&&typeof data[k]==='object').map(k=>[k,data[k]])));setManifestName(file.name);}catch(e){setError(String(e));}finally{setBusy(false);}} 
  async function readLabels(file:File){setLabels(null);setError('');try{const data=JSON.parse(await file.text());if(!data||typeof data!=='object'||Array.isArray(data)||!evaluation.cohort.every(id=>typeof data[id]==='boolean'))throw Error('Every finding in the exported template must have a true or false label.');setLabels(data);}catch(e){setError(String(e));}}
  return <div className="space-y-6"><header className={panel+' bg-gradient-to-br from-cyan-950 to-slate-900'}><p className="text-xs uppercase tracking-widest text-cyan-300">Phase 4 / Research enhancement</p><h2 className="mt-2 text-2xl font-bold text-white">Evidence & Evaluation</h2><p className="text-slate-400">Source references · Declared version constraints · Comparative experiments</p></header>
  {error&&<p role="alert" className="text-rose-300">{error}</p>}

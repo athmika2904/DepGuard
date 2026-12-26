@@ -8,11 +8,11 @@ import {
 import { ScanResultContext } from "../App";
 import { uploadLockfile } from "../api/client";
 import ScanPerformance from "../components/ScanPerformance";
-import { snapshot } from "../api/history";
+
 import type { ScanResult } from "../types";
 
 const ScanPage: React.FC = () => {
-  const { result, setResult, addHistory } = useContext(ScanResultContext);
+  const { result, setResult, recordSavedHistory } = useContext(ScanResultContext);
 
   const [file, setFile] = useState<File | null>(null);
   const [loading, setLoading] = useState(false);
@@ -63,11 +63,11 @@ const ScanPage: React.FC = () => {
         if (typeof name === "string") detected = name.trim();
       } catch { /* Backend validates malformed lockfiles. */ }
       const label = project.trim() || detected;
-      const data: ScanResult = await uploadLockfile(file);
+      const data: ScanResult = await uploadLockfile(file, label);
       data.client_duration_ms = performance.now() - start;
       setResult(data);
 
-      addHistory(snapshot(data, crypto.randomUUID(), file.name, label || `unassigned:${crypto.randomUUID()}`));
+      if (data.workspace_entry) recordSavedHistory(data.workspace_entry);
 
       setSuccess(
         data.status === "partial"
@@ -278,5 +278,8 @@ const ScanPage: React.FC = () => {
 };
 
 export default ScanPage;
+
+
+
 
 
