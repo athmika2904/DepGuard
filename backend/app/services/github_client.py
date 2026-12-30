@@ -8,7 +8,7 @@ import json
 import re
 import urllib.parse
 from typing import Any
-
+import logging
 import httpx
 
 from ..config import settings
@@ -80,6 +80,17 @@ def _raise_for_status(response: httpx.Response, action: str) -> None:
     except ValueError:
         message = ""
 
+    logging.warning(
+        "GitHub API error | action=%s | status=%s | "
+        "remaining=%s | limit=%s | reset=%s | retry_after=%s",
+        action,
+        response.status_code,
+        response.headers.get("x-ratelimit-remaining"),
+        response.headers.get("x-ratelimit-limit"),
+        response.headers.get("x-ratelimit-reset"),
+        response.headers.get("retry-after"),
+    )
+
     if response.status_code == 401:
         raise GitHubError(
             401,
@@ -91,12 +102,20 @@ def _raise_for_status(response: httpx.Response, action: str) -> None:
 
         if remaining == "0":
             raise GitHubError(
-                429, "GitHub API rate limit reached. Try again later."
+                429,
+                f"GitHub API rate limit reached while {action}. "
+                "Try again after the rate limit resets."
             )
 
         raise GitHubError(
             403,
             f"GitHub denied access while {action}. {message}".strip(),
+        )
+
+    if response.status_code == 429:
+        raise GitHubError(
+            429,
+            "GitHub API rate limit reached. Try again later."
         )
 
     if response.status_code == 404:
