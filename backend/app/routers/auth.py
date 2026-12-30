@@ -103,7 +103,16 @@ def send_code(data: SendCode, request: Request):
             mail_service.send_code(email, code, data.purpose)
         except Exception as exc:
             accounts.discard_code(data.purpose, email, code)
-            logging.warning('DepGuard email delivery failed: %s', mail_service.failure_reason(exc))
+
+            logging.warning(
+                'DepGuard email delivery failed: %s',
+                mail_service.failure_reason(exc)
+            )
+
+            raise HTTPException(
+                status_code=503,
+                detail="Email service unavailable. Please try again later."
+            )
             # Same public response for eligible and ineligible addresses.
     return {'message':'If the address is eligible, a code will arrive by email. Check spam or try again later.'}
 

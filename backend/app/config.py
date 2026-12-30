@@ -23,7 +23,8 @@ class Settings(BaseSettings):
     smtp_password: str | None = None
     smtp_from: str | None = None
     smtp_use_ssl: bool = False
-
+    resend_api_key: str | None = None
+    resend_from: str | None = None
     github_app_id: str | None = None
     github_private_key_path: str | None = None
 
@@ -56,7 +57,8 @@ class Settings(BaseSettings):
     # ---- Storage / sessions ---------------------------------------------
     session_ttl_days: int = 14
     session_cookie_secure: bool = False  # set True when served over HTTPS
-
+    # Resend email API
+        
     model_config = SettingsConfigDict(
         env_file=(PROJECT_ROOT / "backend" / ".env", PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
